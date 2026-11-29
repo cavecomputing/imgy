@@ -59,12 +59,15 @@ let arriving = null;
 const PEEK_GAP = 16; // between a file and its neighbour while they slide
 const SETTLE_MS = 280; // a glide not set by the finger's speed
 
+/** Whether to ask the server for a smaller copy of `img` first. image_preview() in thumbnails.py decides the same way what to send. */
 function needsPreview(img) {
     if (!img || isVideo(img.filename)) return false;
-    if (getExtension(img.filename).toLowerCase() === '.gif') return false;
-    return (img.width || 0) > PREVIEW_MAX_DIM
-        || (img.height || 0) > PREVIEW_MAX_DIM
-        || (img.size || 0) > PREVIEW_MIN_BYTES;
+    const ext = getExtension(img.filename).toLowerCase();
+    if (ext === '.gif') return false;
+    if ((img.width || 0) > PREVIEW_MAX_DIM || (img.height || 0) > PREVIEW_MAX_DIM) return true;
+    // A WebP or PNG may be animated, and the server answers for one with the original: asked for
+    // by its file size, it would be fetched twice, as the preview and again as the original
+    return ext !== '.webp' && ext !== '.png' && (img.size || 0) > PREVIEW_MIN_BYTES;
 }
 
 function previewUrlFor(img) {

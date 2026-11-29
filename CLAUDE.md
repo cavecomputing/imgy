@@ -175,6 +175,9 @@ The image installs the locked dependencies into `/app/.venv` (on `PATH`) with uv
   `VIDEO_EXTENSIONS` in `utils.js`, `FILE_TYPES` in `lightbox.js`, both `accept` lists in `index.html`,
   and in the extension `extensionOfType` and the name check in `fileNameFor()` (`extension/upload.js`,
   which ships as a new signed build).
+- **Display previews.** Which pictures get a 2400 px preview is decided twice: `needsPreview()` in
+  `lightbox.js` picks the address the viewer asks, and `image_preview()` in `thumbnails.py` decides
+  what `/previews/` sends. Where they disagree, the viewer downloads the original twice.
 - **Screenshots.** [README.md](README.md) shows five screenshots from [assets/](assets/): the
   gallery, the lightbox and search on desktop, and the gallery and lightbox on a phone. A redesign
   of any of them means retaking them.

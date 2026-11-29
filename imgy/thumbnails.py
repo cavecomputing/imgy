@@ -110,7 +110,10 @@ def image_preview(source_path, dest, size=PREVIEW_SIZE):
     with Image.open(source_path, formats=IMAGE_FORMATS) as img:
         if getattr(img, 'is_animated', False) and getattr(img, 'n_frames', 1) > 1:
             return False
-        if max(img.size) <= max(size) and source_path.stat().st_size <= PREVIEW_MIN_BYTES:
+        # Within size, only a heavy file gets one, and never a PNG or WebP: the viewer can't tell
+        # the animated ones apart, so it asks for none of them (needsPreview() in lightbox.js)
+        if max(img.size) <= max(size) and (
+                img.format in ('PNG', 'WEBP') or source_path.stat().st_size <= PREVIEW_MIN_BYTES):
             return False
         icc = img.info.get('icc_profile')
         img.draft(None, (size[0] * 2, size[1] * 2))

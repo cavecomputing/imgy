@@ -1166,8 +1166,8 @@ export function initLightbox() {
     }, { passive: false });
 
     Elements.lightboxContent.addEventListener('mousedown', (e) => {
+        pannedWithMouse = false; // on every press: a pan let go outside the picture area got no click to clear it
         if (State.zoom.scale <= 1) return;
-        pannedWithMouse = false;
         State.zoom.isDragging = true;
         State.zoom.startX = e.clientX - State.zoom.translateX;
         State.zoom.startY = e.clientY - State.zoom.translateY;

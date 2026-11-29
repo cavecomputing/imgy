@@ -161,6 +161,8 @@ def replace_image():
         conn.execute('UPDATE image_metadata SET width = ?, height = ? WHERE filename = ?', (width, height, new_filename))
         conn.commit()
     delete_thumbnail(filename)
+    if new_filename != filename:
+        delete_thumbnail(new_filename)
     invalidate_images_cache()
     st = new_path.stat()
     return {'success': True, 'new_filename': new_filename, **media_urls(new_filename, st),
@@ -226,19 +228,31 @@ def add_to_library(original_filename, save, tags):
     save(path) writes the bytes. Used by uploads and by URL downloads (api/downloads.py)."""
     # secure_filename drops non-ASCII characters, which can leave nothing of the name.
     stem = secure_filename(Path(original_filename).stem) or f'upload_{uuid.uuid4().hex[:8]}'
-    filepath = _reserve_upload_path(f'{stem}{Path(original_filename).suffix}')
-    # Drop rows left by a deleted file with this name now, before the new file shows up in
-    # listings, so nothing added to it while the upload runs is lost.
-    with get_db() as conn:
-        clear_filename(conn, filepath.name)
-        conn.commit()
+    # Write to a hidden temp file first so listings never see a 0-byte or half-written upload.
+    fd, tmp_name = tempfile.mkstemp(dir=UPLOAD_FOLDER, prefix='.upload-')
+    os.fchmod(fd, 0o644)
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    filepath = None
+    placed = False
     try:
-        save(filepath)
+        save(tmp_path)
+        w, h = read_dimensions(tmp_path, original_filename)
+        filepath = _reserve_upload_path(f'{stem}{Path(original_filename).suffix}')
+        # Drop rows left by a deleted file with this name now, before the new file shows up in
+        # listings, so nothing added to it while the upload runs is lost.
+        with get_db() as conn:
+            clear_filename(conn, filepath.name)
+            conn.commit()
+        os.replace(tmp_path, filepath)
+        placed = True
     except BaseException:
-        filepath.unlink()  # the empty placeholder _reserve_upload_path made
+        if filepath and not placed:
+            filepath.unlink(missing_ok=True)
         raise
+    finally:
+        tmp_path.unlink(missing_ok=True)
     created_at = time.time()
-    w, h = read_dimensions(filepath, filepath.name)
     # Write this file's rows now, so a later file that fails to save doesn't lose its tags.
     # A listing that ran during the upload may already have added a metadata row for it.
     with get_db() as conn:
@@ -246,7 +260,7 @@ def add_to_library(original_filename, save, tags):
             INSERT INTO image_metadata (filename, created_at, width, height) VALUES (?, ?, ?, ?)
             ON CONFLICT(filename) DO UPDATE SET
                 created_at = excluded.created_at, width = excluded.width, height = excluded.height
-        ''', (filepath.name, created_at, w, h))
+        ''', (filepath.name, created_at, w or 0, h or 0))
         conn.executemany('INSERT OR IGNORE INTO tags (filename, tag) VALUES (?, ?)',
                          [(filepath.name, tag) for tag in tags])
         conn.commit()
@@ -260,7 +274,7 @@ def _reserve_upload_path(filename):
     counter = 1
     while True:
         try:
-            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
             return path
         except FileExistsError:
             path = UPLOAD_FOLDER / f'{stem}_{counter}{suffix}'
@@ -284,6 +298,9 @@ def get_exif(filename):
         return {}
     try:
         with Image.open(path, formats=IMAGE_FORMATS) as img:
+            # PNG's getexif() decodes the full image unless the EXIF chunk precedes the pixel data.
+            if img.format == 'PNG' and 'exif' not in img.info:
+                return {}
             raw = img.getexif()
             # Camera settings and the capture date live in the Exif sub-IFD, not IFD0.
             exif = {**raw, **raw.get_ifd(ExifTags.IFD.Exif)}

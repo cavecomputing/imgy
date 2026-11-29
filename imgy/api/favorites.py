@@ -11,10 +11,9 @@ bp = Blueprint('favorites', __name__)
 
 def _toggle(conn, filename):
     """Flip one file's favorite flag. Returns True if it is now a favorite."""
-    if conn.execute('SELECT 1 FROM favorites WHERE filename = ?', (filename,)).fetchone():
-        conn.execute('DELETE FROM favorites WHERE filename = ?', (filename,))
+    if conn.execute('DELETE FROM favorites WHERE filename = ?', (filename,)).rowcount:
         return False
-    conn.execute('INSERT INTO favorites (filename) VALUES (?)', (filename,))
+    conn.execute('INSERT OR IGNORE INTO favorites (filename) VALUES (?)', (filename,))
     return True
 
 
@@ -25,6 +24,7 @@ def toggle_favorite():
         abort(400, 'Filename required')
     filename, _path = active_file(filename)
     with get_db() as conn:
+        conn.execute('BEGIN IMMEDIATE')
         is_favorite = _toggle(conn, filename)
         conn.commit()
     invalidate_images_cache()
@@ -38,6 +38,7 @@ def bulk_toggle_favorite():
     if not filenames:
         abort(400, 'Filenames required')
     with get_db() as conn:
+        conn.execute('BEGIN IMMEDIATE')
         results = {filename: _toggle(conn, filename) for filename in filenames}
         conn.commit()
     invalidate_images_cache()

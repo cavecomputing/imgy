@@ -15,6 +15,7 @@ from urllib.parse import urljoin, urlsplit
 
 import yt_dlp
 from flask import Blueprint, abort
+from werkzeug.utils import secure_filename
 
 from ..catalog import invalidate_images_cache
 from ..config import DOWNLOAD_FOLDER, MAX_UPLOAD_BYTES
@@ -89,7 +90,8 @@ def _download(download_id, url, tags):
     def update(**fields):
         """Record progress, or stop the download if it was cancelled from any worker."""
         with get_db() as conn:
-            if conn.execute('SELECT status FROM downloads WHERE id = ?', (download_id,)).fetchone()['status'] == 'cancelled':
+            row = conn.execute('SELECT status FROM downloads WHERE id = ?', (download_id,)).fetchone()
+            if not row or row['status'] == 'cancelled':
                 raise yt_dlp.utils.DownloadCancelled()
             fields['updated_at'] = time.time()
             assignments = ', '.join(f'{name} = ?' for name in fields)
@@ -187,22 +189,32 @@ def _download_image(ydl, url, workdir, update, direct_only=False):
         content_type = response.headers.get('Content-Type', '').split(';')[0].strip().lower()
         if content_type == 'text/html' and not direct_only:
             page_image = _page_image(response.read(2 * 1024 * 1024).decode(errors='replace'), response.url)
-            return page_image and _download_image(ydl, page_image, workdir, update, direct_only=True)
+            if page_image and urlsplit(page_image).scheme in ('http', 'https'):
+                return _download_image(ydl, page_image, workdir, update, direct_only=True)
+            return None
         if not content_type.startswith('image/'):
             return None
         if content_type not in IMAGE_TYPES:
             raise yt_dlp.utils.DownloadError(f'The site sent the image as {content_type.removeprefix("image/").upper()}, which Imgy can\'t show')
-        path = workdir / f'{Path(urlsplit(response.url).path).stem or "image"}{IMAGE_TYPES[content_type]}'
-        update(status='downloading', title=path.name, part=None, downloaded=0,
-               total=int(response.headers.get('Content-Length') or 0) or None)
+        stem = secure_filename(Path(urlsplit(response.url).path).stem)[:100] or 'image'
+        path = workdir / f'{stem}{IMAGE_TYPES[content_type]}'
+        try:
+            total = int(response.headers.get('Content-Length') or 0) or None
+        except ValueError:
+            total = None
+        update(status='downloading', title=path.name, part=None, downloaded=0, total=total)
         size = 0
+        last_update = time.monotonic()
         with open(path, 'wb') as f:
             while chunk := response.read(1024 * 1024):
                 size += len(chunk)
                 if size > MAX_UPLOAD_BYTES:
                     raise yt_dlp.utils.DownloadError('The image is over 500 MB')
                 f.write(chunk)
-                update(downloaded=size)
+                now = time.monotonic()
+                if now - last_update >= 0.5:
+                    last_update = now
+                    update(downloaded=size)
     return path
 
 

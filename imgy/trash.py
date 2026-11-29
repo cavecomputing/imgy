@@ -28,7 +28,11 @@ def _where_prefix(prefix):
 def move_to_trash(conn, filename):
     """Move a media file to the trash and re-key its rows. Raises on invalid or missing files."""
     filename, source_path = normalize_active_filename(filename, require_exists=True)
-    trash_name = f'{time.time_ns()}_{source_path.name}'
+    stamp = time.time_ns()
+    trash_name = f'{stamp}_{source_path.name}'
+    while (TRASH_FOLDER / trash_name).exists():
+        stamp += 1
+        trash_name = f'{stamp}_{source_path.name}'
     source_path.rename(TRASH_FOLDER / trash_name)
     key = trash_key(trash_name, filename)
     rename_filename(conn, filename, key)

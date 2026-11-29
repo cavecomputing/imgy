@@ -60,7 +60,7 @@ def restore(filename):
 def empty_trash():
     for folder in (TRASH_FOLDER, THUMBNAIL_FOLDER / '.trash', THUMBNAIL_FOLDER / VIDEO_THUMBNAILS / '.trash'):
         for f in _visible_files(folder):
-            f.unlink()
+            f.unlink(missing_ok=True)
     with get_db() as conn:
         delete_trash_records(conn)
         conn.commit()

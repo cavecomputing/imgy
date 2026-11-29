@@ -1,4 +1,5 @@
 """Storage stats and housekeeping: orphan cleanup and thumbnail regeneration."""
+import os
 from pathlib import Path
 
 from flask import Blueprint
@@ -17,12 +18,23 @@ def _dir_size(path, skip_hidden=True):
     if not path.exists():
         return 0
     total = 0
-    for f in path.rglob('*'):
-        if not f.is_file():
+    stack = [str(path)]
+    while stack:
+        root = stack.pop()
+        try:
+            with os.scandir(root) as entries:
+                for entry in entries:
+                    if skip_hidden and entry.name.startswith('.'):
+                        continue
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                        elif entry.is_file(follow_symlinks=False):
+                            total += entry.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        continue
+        except OSError:
             continue
-        if skip_hidden and any(part.startswith('.') for part in f.relative_to(path).parts):
-            continue
-        total += f.stat().st_size
     return total
 
 
@@ -48,7 +60,10 @@ def reset_thumbnails():
                 purged += 1
     # Read here, while the button waits, not left to the next listing: running ffprobe on every
     # video there would outlast the browser's 15 s wait for the library
-    dimensions = [(*read_dimensions(path, rel_path), rel_path) for path, rel_path, _st in walk_active_files()]
+    dimensions = []
+    for path, rel_path, _st in walk_active_files():
+        w, h = read_dimensions(path, rel_path)
+        dimensions.append((w or 0, h or 0, rel_path))
     with get_db() as conn:
         conn.executemany('UPDATE image_metadata SET width = ?, height = ? WHERE filename = ?', dimensions)
         conn.commit()

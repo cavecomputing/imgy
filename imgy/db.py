@@ -37,8 +37,8 @@ SCHEMA = '''
     CREATE UNIQUE INDEX IF NOT EXISTS idx_filename_tag ON tags(filename, tag);
     DROP INDEX IF EXISTS idx_filename;
     CREATE INDEX IF NOT EXISTS idx_tags_tag ON tags(tag);
-    CREATE INDEX IF NOT EXISTS idx_favorites_filename ON favorites(filename);
-    CREATE INDEX IF NOT EXISTS idx_metadata_filename ON image_metadata(filename);
+    DROP INDEX IF EXISTS idx_favorites_filename;
+    DROP INDEX IF EXISTS idx_metadata_filename;
     CREATE TABLE IF NOT EXISTS settings (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
@@ -48,7 +48,7 @@ SCHEMA = '''
         filename TEXT NOT NULL,
         PRIMARY KEY (group_id, filename)
     );
-    CREATE INDEX IF NOT EXISTS idx_groups_group_id ON image_groups(group_id);
+    DROP INDEX IF EXISTS idx_groups_group_id;
     CREATE INDEX IF NOT EXISTS idx_groups_filename ON image_groups(filename);
     CREATE TABLE IF NOT EXISTS downloads (
         id TEXT PRIMARY KEY,
@@ -68,11 +68,9 @@ SCHEMA = '''
 
 @contextmanager
 def get_db():
-    """Open a short-lived connection. WAL + busy_timeout keep multiple gunicorn workers safe."""
-    conn = sqlite3.connect(str(DATABASE))
+    """Open a short-lived connection. WAL (set in init_db) + busy timeout keep gunicorn workers safe."""
+    conn = sqlite3.connect(str(DATABASE), timeout=5.0)
     conn.row_factory = sqlite3.Row
-    conn.execute('PRAGMA journal_mode=WAL')
-    conn.execute('PRAGMA busy_timeout=5000')
     try:
         yield conn
     finally:
@@ -83,6 +81,7 @@ def init_db():
     """Create the schema if needed. Safe to run on every start."""
     logger.info('Initializing database...')
     with get_db() as conn:
+        conn.execute('PRAGMA journal_mode=WAL')
         conn.executescript(SCHEMA)
         # Databases created before dimensions or the custom order were tracked lack these columns.
         columns = {row['name'] for row in conn.execute('PRAGMA table_info(image_metadata)')}

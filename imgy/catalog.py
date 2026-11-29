@@ -9,6 +9,8 @@ import gzip
 import hashlib
 import json
 import logging
+import os
+import tempfile
 import threading
 import time
 from urllib.parse import quote
@@ -21,17 +23,30 @@ logger = logging.getLogger(__name__)
 
 CACHE_TTL = 2.0
 _GENERATION_FILE = DATA_DIR / '.images-cache-generation'
-_cache = {'data': None, 'timestamp': 0.0, 'generation': None}
+_cache = (None, 0.0, None)  # (data, timestamp, generation), replaced as a tuple to avoid torn reads
 _lock = threading.Lock()
 _packed = (None, b'', '')  # (listing, its gzip, its ETag), so each rebuild is compressed and hashed once
 
 
 def invalidate_images_cache():
-    _cache['data'] = None
+    global _cache
+    _cache = (None, 0.0, None)
+    tmp_name = None
     try:
-        _GENERATION_FILE.write_text(str(time.time_ns()))
+        fd, tmp_name = tempfile.mkstemp(dir=DATA_DIR, prefix='.gen-')
+        try:
+            os.write(fd, str(time.time_ns()).encode())
+        finally:
+            os.close(fd)
+        os.replace(tmp_name, _GENERATION_FILE)
+        tmp_name = None
     except OSError as e:
         logger.warning(f'Could not update {_GENERATION_FILE}: {e}')
+        if tmp_name:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
 
 
 def _generation():
@@ -42,11 +57,9 @@ def _generation():
 
 
 def _cached(generation):
-    """The cached listing if it is still fresh, else None. Read once: another thread may invalidate it."""
-    data = _cache['data']
-    if (data is not None
-            and _cache['generation'] == generation
-            and time.monotonic() - _cache['timestamp'] < CACHE_TTL):
+    """The cached listing if it is still fresh, else None. Read once: another thread may replace it."""
+    data, ts, gen = _cache
+    if data is not None and gen == generation and time.monotonic() - ts < CACHE_TTL:
         return data
     return None
 
@@ -56,6 +69,7 @@ def images_json():
 
     Each image carries its "position" in the custom order, or null until it has been placed.
     """
+    global _cache
     generation = _generation()
     data = _cached(generation)
     if data is not None:
@@ -65,7 +79,7 @@ def images_json():
         data = _cached(generation)
         if data is None:
             data = _build_listing()
-            _cache.update(data=data, timestamp=time.monotonic(), generation=generation)
+            _cache = (data, time.monotonic(), generation)
         return data
 
 
@@ -78,11 +92,15 @@ def images_packed():
     global _packed
     listing = images_json()
     packed = _packed  # read once: another thread may replace it
-    if packed[0] is not listing:
-        raw = listing.encode()
-        packed = (listing, gzip.compress(raw, 6), hashlib.md5(raw, usedforsecurity=False).hexdigest())
-        _packed = packed
-    return packed
+    if packed[0] is listing:
+        return packed
+    with _lock:
+        packed = _packed
+        if packed[0] is not listing:
+            raw = listing.encode()
+            packed = (listing, gzip.compress(raw, 6), hashlib.md5(raw, usedforsecurity=False).hexdigest())
+            _packed = packed
+        return packed
 
 
 def media_urls(rel_path, st):
@@ -111,10 +129,11 @@ def _build_listing():
         if meta is None:
             w, h = read_dimensions(path, rel_path)
             created_at = st.st_mtime
-            new_metadata.append((rel_path, created_at, w, h))
+            # Store (0, 0) when probing fails so unreadable files aren't re-probed on every rebuild.
+            new_metadata.append((rel_path, created_at, w or 0, h or 0))
         elif meta['width'] is None:
             w, h = read_dimensions(path, rel_path)
-            updated_metadata.append((w, h, rel_path))
+            updated_metadata.append((w or 0, h or 0, rel_path))
             created_at = meta['created_at']
         else:
             created_at, w, h = meta['created_at'], meta['width'], meta['height']
@@ -126,8 +145,8 @@ def _build_listing():
             'is_favorite': rel_path in favorites,
             'modified': created_at,
             'position': meta['position'] if meta else None,
-            'width': w,
-            'height': h,
+            'width': w or None,
+            'height': h or None,
             'size': st.st_size,
             'type': 'video' if is_video(rel_path) else 'image',
             'group_id': filename_to_group.get(rel_path),
@@ -140,12 +159,13 @@ def _build_listing():
             conn.commit()
 
     images.sort(key=lambda img: img['modified'], reverse=True)
-    return json.dumps({'images': images, 'groups': groups, 'trash_count': _count_trash()})
+    return json.dumps({'images': images, 'groups': groups, 'trash_count': _count_trash()}, separators=(',', ':'))
 
 
 def _count_trash():
     try:
-        return sum(1 for f in TRASH_FOLDER.iterdir() if f.is_file() and not f.name.startswith('.'))
+        with os.scandir(TRASH_FOLDER) as entries:
+            return sum(1 for e in entries if not e.name.startswith('.') and e.is_file())
     except OSError:
         return 0
 

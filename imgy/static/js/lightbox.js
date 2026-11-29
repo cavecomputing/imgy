@@ -838,9 +838,10 @@ export function zoomActualPixels() {
     startSmoothZoom(factor, rect.left + rect.width / 2, rect.top + rect.height / 2);
 }
 
+/** Play or pause the open video for Space. False with no video, or with one that has focus: the browser's own controls take Space there, and doing it here too would undo it. */
 export function toggleLightboxVideo() {
     const video = Elements.lightboxContent.querySelector('video.lightbox-video');
-    if (!video) return false;
+    if (!video || document.activeElement === video) return false;
     if (video.paused) video.play().catch(() => {});
     else video.pause();
     return true;

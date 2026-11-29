@@ -488,7 +488,11 @@ export function updateLightboxContent() {
             };
             // Wait a tiny grace window before flashing the blurred thumbnail: HTTP-cached or fast-LAN
             // decodes finish within ~10-35 ms and then appear straight away with zero blur flash.
-            const thumbTimer = setTimeout(showThumb, GRACE_THUMB_MS);
+            // On opening nothing is up to wait behind, and flyViewer() measures the picture next, so
+            // the thumbnail goes up now and gives it the file's size.
+            let thumbTimer = 0;
+            if (shownFilename === null) showImage(img, img.thumbnail_url);
+            else thumbTimer = setTimeout(showThumb, GRACE_THUMB_MS);
             entry.promise.then((ok) => {
                 clearTimeout(thumbTimer);
                 if (!stillShown()) return;

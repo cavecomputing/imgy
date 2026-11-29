@@ -170,6 +170,7 @@
             <div id="galleryTagHint" class="flyup-plan"></div>
             <div id="galleryTagCurrent" class="flyup-current"></div>
             <div id="galleryTagSuggestions" class="flyup-suggestions"></div>
+            <p id="galleryTagMeta" class="flyup-meta hidden"></p>
         </div>
         <div class="flyup-foot keys keys-hw"><span><kbd>&uarr;</kbd><kbd>&darr;</kbd> move</span><span><kbd>Tab</kbd> complete</span><span><kbd>Enter</kbd> apply</span><span><kbd>Esc</kbd> close</span></div>
     </div>
@@ -197,7 +198,7 @@
                 </button>
                 <div id="lightboxStrip" class="lb-strip glass" role="list" aria-label="Nearby files"></div>
                 <div class="keys keys-hw lb-keys"><span><kbd>&larr;</kbd><kbd>&rarr;</kbd> browse</span><span>scroll or pinch to zoom</span><span><kbd>0</kbd> reset zoom</span></div>
-                <button id="resetZoom" class="zoom-reset" type="button">Reset zoom</button>
+                <button id="resetZoom" class="zoom-reset glass" type="button">Reset zoom</button>
             </div>
 
             <aside class="lb-panel glass" aria-label="File details">
@@ -322,14 +323,15 @@
                             <span class="field-label" id="themeLabel">Theme</span>
                             <div>
                                 <div class="seg" role="radiogroup" aria-labelledby="themeLabel">
+                                    <label><input type="radio" name="themeChoice" value="system"><span>System</span></label>
                                     <label><input type="radio" name="themeChoice" value="dark"><span>Dark</span></label>
                                     <label><input type="radio" name="themeChoice" value="light"><span>Light</span></label>
                                 </div>
-                                <p class="field-help">Imgy follows your system until you pick one.</p>
+                                <p class="field-help">System follows your device's light or dark appearance.</p>
                             </div>
                         </div>
                         <div class="field">
-                            <label class="field-label" for="gallerySizeSetting">Thumbnail size</label>
+                            <label class="field-label" for="gallerySizeSetting">Columns</label>
                             <div>
                                 <div class="field-row">
                                     <input type="range" id="gallerySizeSetting">
@@ -408,7 +410,7 @@
                 <section class="settings-section settings-section--foot" data-section="tags" aria-labelledby="setTagsTitle" hidden>
                     <div class="settings-scroll">
                         <h2 id="setTagsTitle" class="cc-section-title"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-tag"/></svg>Tags<small id="tagsSummary"></small></h2>
-                        <p class="settings-lede">Every tag in your library and how many files carry it. Deleting a tag takes it off every file and out of the exclusive tag groups.</p>
+                        <p class="settings-lede">Every tag in your library and how many files carry it. Click a tag to filter by it, or rename and delete tags across every file.</p>
                         <div class="tags-tools">
                             <input type="text" id="tagsFilter" class="text-input" placeholder="Filter tags" aria-label="Filter tags" autocomplete="off" autocapitalize="none" spellcheck="false">
                             <div class="seg" role="radiogroup" aria-label="Sort tags">

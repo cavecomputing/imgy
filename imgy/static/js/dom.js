@@ -69,6 +69,7 @@ export const Elements = {
     quickTagInput: byId('galleryTagInput'),
     quickTagHint: byId('galleryTagHint'),
     quickTagSuggestions: byId('galleryTagSuggestions'),
+    galleryTagMeta: byId('galleryTagMeta'),
 
     // Trash
     trashBtn: byId('trashBtn'),

@@ -172,7 +172,7 @@ export function planTagExpression(tokens, ctx) {
 
     const special = tokens.find(t => t === '?' || t === '=' || t === '++' || t === '--');
     if (special && tokens.length > 1) {
-        row(special, 'warn', `${strong(special)} must be the only token.`, true);
+        row(special, 'warn', 'Must be the only token.', true);
         return result;
     }
     if (special === '?') {
@@ -223,7 +223,16 @@ export function planTagExpression(tokens, ctx) {
             const create = token.startsWith('+');
             const tag = (create ? token.slice(1) : token).toLowerCase();
             const exists = library.has(tag);
-            if (!exists && !create) { row(token, 'warn', `No tag named ${strong(tag)} yet. ${strong('+' + tag)} creates it.`, true); continue; }
+            if (!exists && !create) {
+                const onFile = union.filter(t => t.toLowerCase().startsWith(tag));
+                if (onFile.length) {
+                    const names = onFile.slice(0, 2).map(strong).join(', ');
+                    row(token, 'warn', `Already tagged ${names}. ${strong('+' + tag)} creates a new tag.`);
+                } else {
+                    row(token, 'warn', `No tag named ${strong(tag)} yet. ${strong('+' + tag)} creates it.`, true);
+                }
+                continue;
+            }
             const missing = n - have(tag);
             if (!missing) { row(token, 'warn', bulk && n > 1 ? `Already on all ${n} files.` : `Already on ${target}.`); continue; }
             const where = bulk ? (missing === n ? (n === 1 ? 'the file' : `all ${strong(formatCount(n, 'file'))}`) : `the ${strong(formatCount(missing, 'file'))} without it`) : 'this file';

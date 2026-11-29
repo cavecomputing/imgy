@@ -7,13 +7,20 @@ const GALLERY_DEFAULT_SIZE = window.innerWidth <= 768 ? 150 : 232;
 const GALLERY_MIN_SIZE = 150;
 const GALLERY_MAX_SIZE = 400;
 const THEME_COLORS = { dark: '#282828', light: '#f9f5ea' };
+const systemLight = window.matchMedia('(prefers-color-scheme: light)');
+let themePreference = 'system';
 
 export function applyTheme(theme) {
-    if (theme !== 'dark' && theme !== 'light') return;
-    document.documentElement.setAttribute('data-theme', theme);
+    if (theme !== 'dark' && theme !== 'light' && theme !== 'system') return;
+    themePreference = theme;
+    const effective = theme === 'system' ? (systemLight.matches ? 'light' : 'dark') : theme;
+    document.documentElement.setAttribute('data-theme', effective);
     // The head script reads this before the first paint, so a reload doesn't flash the other theme
-    try { localStorage.setItem('theme', theme); } catch { /* storage blocked */ }
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', THEME_COLORS[theme]);
+    try {
+        if (theme === 'system') localStorage.removeItem('theme');
+        else localStorage.setItem('theme', theme);
+    } catch { /* storage blocked */ }
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', THEME_COLORS[effective]);
     document.querySelectorAll('input[name="themeChoice"]').forEach(radio => { radio.checked = radio.value === theme; });
 }
 
@@ -79,7 +86,10 @@ export function initGallerySlider() {
 }
 
 export function initTheme() {
-    applyTheme(document.documentElement.getAttribute('data-theme') || 'dark');
+    let saved = null;
+    try { saved = localStorage.getItem('theme'); } catch { /* storage blocked */ }
+    applyTheme(saved === 'dark' || saved === 'light' ? saved : 'system');
+    systemLight.addEventListener('change', () => { if (themePreference === 'system') applyTheme('system'); });
     document.querySelectorAll('input[name="themeChoice"]').forEach(radio => {
         radio.addEventListener('change', () => { if (radio.checked) setTheme(radio.value); });
     });

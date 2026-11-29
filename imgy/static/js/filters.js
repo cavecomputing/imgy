@@ -642,6 +642,21 @@ function focusSearchInPlace() {
     input.addEventListener('focus', () => { if (matchMedia('(pointer: coarse)').matches) raise(); });
 }
 
+/** Reset view toggles and tag/name filters back to the whole library. */
+export function clearAllFilters() {
+    const hadFilters = State.showFavoritesOnly || State.showUntaggedOnly
+        || State.activeTags.size > 0 || State.excludeTags.size > 0 || State.nameTerms.size > 0;
+    if (!hadFilters) return;
+    State.showFavoritesOnly = false;
+    setToggleButtonState(Elements.favoriteFilterBtn, false);
+    leaveUntaggedFilter();
+    State.activeTags.clear();
+    State.excludeTags.clear();
+    State.nameTerms.clear();
+    applyFilters();
+    renderFilterBarTags();
+}
+
 export function initFilters() {
     setToggleButtonState(Elements.favoriteFilterBtn, false);
     setToggleButtonState(Elements.untaggedFilterBtn, false);
@@ -650,14 +665,8 @@ export function initFilters() {
     trackKeyboardInset();
     focusSearchInPlace();
 
-    // All, Favorites and Untagged are tabs: one view at a time, and clicking the open one goes back to All
-    Elements.allViewBtn.addEventListener('click', () => {
-        if (!State.showFavoritesOnly && !State.showUntaggedOnly) return;
-        State.showFavoritesOnly = false;
-        setToggleButtonState(Elements.favoriteFilterBtn, false);
-        leaveUntaggedFilter();
-        applyFilters();
-    });
+    // All shows the whole library; Favorites and Untagged toggle their views
+    Elements.allViewBtn.addEventListener('click', clearAllFilters);
     Elements.favoriteFilterBtn.addEventListener('click', () => {
         State.showFavoritesOnly = !State.showFavoritesOnly;
         setToggleButtonState(Elements.favoriteFilterBtn, State.showFavoritesOnly);

@@ -9,6 +9,7 @@ import { startInlineRename } from './rename.js';
 import { clearCardFocus, restoreCardFocus } from './navigation.js';
 import { toggleImageSelection, toggleSelectionMode } from './selection.js';
 import { deleteImage, toggleFavorite, updateLocalState } from './actions.js';
+import { clearAllFilters } from './filters.js';
 import { openGalleryTagFlyup } from './flyup.js';
 import { openLightbox, pickReplacement, warmImage } from './lightbox.js';
 import { toggleShortcutsModal } from './settings.js';
@@ -273,6 +274,7 @@ function renderEmptyState() {
     let title = 'No files yet';
     let detail = 'Upload images or videos, or copy them into the library folder, to start organizing.';
     const showUploadCta = State.images.length === 0 && !hasActiveFilters();
+    const showClearCta = State.images.length > 0 && hasActiveFilters();
     if (State.activeTags.size > 0 || State.excludeTags.size > 0 || State.nameTerms.size > 0) {
         const parts = [];
         if (State.activeTags.size > 0) parts.push([...State.activeTags].map(t => `“${esc(t)}”`).join(' and '));
@@ -299,10 +301,12 @@ function renderEmptyState() {
                 <p>${title}</p>
                 <span>${detail}</span>
                 ${showUploadCta ? `<button type="button" class="cc-btn cc-btn--primary" id="emptyUploadBtn">${icon('upload')}Upload files</button>` : ''}
+                ${showClearCta ? '<button type="button" class="cc-btn cc-btn--ghost" id="emptyClearBtn">Clear filters</button>' : ''}
             </div>
         </div>
     `;
     document.getElementById('emptyUploadBtn')?.addEventListener('click', () => Elements.imageInput.click());
+    document.getElementById('emptyClearBtn')?.addEventListener('click', clearAllFilters);
 }
 
 // Draws the next batch once the end of the grid is within PRELOAD_PX of the bottom of the window

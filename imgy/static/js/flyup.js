@@ -35,8 +35,13 @@ export function openGalleryTagFlyup(img) {
     State.quickTagIndex = -1;
     ActiveFlyup.setGallery();
     const flyup = Elements.galleryTagFlyup;
+    const onViewer = Elements.lightbox.classList.contains('active');
     flyup.classList.remove('hidden', 'bulk-mode');
-    flyup.classList.toggle('on-viewer', Elements.lightbox.classList.contains('active'));
+    flyup.classList.toggle('on-viewer', onViewer);
+    Elements.lightboxTagTab.classList.toggle('active', onViewer);
+    const meta = onViewer ? Elements.lightboxMetaLine.textContent : '';
+    Elements.galleryTagMeta.textContent = meta;
+    Elements.galleryTagMeta.classList.toggle('hidden', !meta);
     Elements.galleryTagThumb.src = img.thumbnail_url || img.url;
     Elements.galleryTagEyebrow.textContent = 'Tags';
     Elements.galleryTagTitle.textContent = getDisplayFilename(img.filename);
@@ -56,8 +61,9 @@ export function openBulkTagFlyup() {
     State.quickTagIndex = -1;
     ActiveFlyup.setGallery();
     const flyup = Elements.galleryTagFlyup;
-    flyup.classList.remove('hidden');
+    flyup.classList.remove('hidden', 'on-viewer');
     flyup.classList.add('bulk-mode');
+    Elements.galleryTagMeta.classList.add('hidden');
     Elements.galleryTagThumb.removeAttribute('src');
     Elements.galleryTagEyebrow.textContent = 'Bulk tags';
     Elements.galleryTagTitle.textContent = `${State.selectedImages.size} selected`;
@@ -74,10 +80,12 @@ export function closeGalleryTagFlyup() {
     flyup.classList.remove('active');
     Elements.quickTagInput.blur();
     Elements.bulkTagBtn.classList.remove('active');
+    Elements.lightboxTagTab.classList.remove('active');
     const cleanup = () => {
         if (flyup.classList.contains('active')) return;
         flyup.classList.add('hidden');
         flyup.classList.remove('bulk-mode', 'on-viewer');
+        Elements.galleryTagMeta.classList.add('hidden');
         Elements.quickTagInput.placeholder = SINGLE_PLACEHOLDER;
         State.bulkTagFlyupMode = false;
         State.currentQuickTagImage = null;
@@ -130,7 +138,7 @@ export function toggleLightboxTagFlyup() {
 }
 
 export function refreshLightboxAfterTagEdit() {
-    if (!isLightboxTagFlyupOpen()) return;
+    if (!Elements.lightbox.classList.contains('active')) return;
     const img = getCurrentLightboxImage();
     if (img) renderLightboxTagBar(img.tags || [], img.filename);
 }

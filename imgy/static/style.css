@@ -472,7 +472,7 @@ button.chip { cursor: pointer; }
 .chip-pick:hover { background: var(--field); }
 .chip-add { background: transparent; box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--fg-muted); padding: 0 4px 0 8px; cursor: pointer; }
 .chip-add:hover { color: var(--fg); }
-.chip-n { color: var(--fg-subtle); }
+.chip-n { margin-left: 4px; color: var(--fg-subtle); }
 .chip--rm { color: var(--danger); text-decoration: line-through; }
 .chip--rm .chip-n { color: var(--danger); }
 .chip--new { background: transparent; box-shadow: inset 0 0 0 1px var(--ok); color: var(--ok); padding: 0 8px; }
@@ -571,7 +571,6 @@ button.chip { cursor: pointer; }
     display: grid;
     /* min() so a column wider than the gallery shrinks to it instead of running off the page */
     grid-template-columns: repeat(auto-fill, minmax(min(var(--gallery-col-width, 232px), 100%), 1fr));
-    grid-auto-rows: 4px; /* the empty state spans 60 of these */
     column-gap: var(--gap);
 }
 .image-grid > :is(.image-card, .image-group):not(.drag-ghost) { position: absolute; left: 0; }
@@ -776,7 +775,7 @@ body.is-reordering { cursor: grabbing; -webkit-user-select: none; user-select: n
 
 .empty-state {
     grid-column: 1 / -1;
-    grid-row: 1 / span 60; /* over the grid's empty ::before, not below it */
+    grid-row: 1; /* over the grid's empty ::before, not below it */
     display: flex;
     justify-content: center;
     padding: 96px 0;
@@ -912,6 +911,7 @@ body.is-reordering { cursor: grabbing; -webkit-user-select: none; user-select: n
 .match-item mark { background: none; color: inherit; font-weight: 600; }
 .match-item svg.i { display: none; }
 .flyup-foot { padding: 14px 16px; border-top: 1px solid var(--line); }
+.flyup-meta { font-size: 12px; line-height: 16px; color: var(--fg-muted); }
 
 /* the viewer's editor sits inside the details card */
 .tag-flyup-lightbox { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
@@ -1107,8 +1107,9 @@ body.is-reordering { cursor: grabbing; -webkit-user-select: none; user-select: n
     color: var(--fg);
     opacity: 0;
     pointer-events: none;
-    transition: opacity var(--ease);
+    transition: opacity var(--ease), background var(--ease);
 }
+.zoom-reset:hover { background: var(--raised); }
 .zoom-reset.visible { opacity: 1; pointer-events: auto; }
 
 /* the dock: actions, the file's details, and its tags in a tray at the bottom, the window's full height */
@@ -1191,7 +1192,9 @@ dialog.trash-dlg { width: min(620px, calc(100vw - 32px)); max-height: calc(100vh
 .trash-table td:nth-child(2), .trash-table td:nth-child(3) { white-space: nowrap; color: var(--fg-muted); }
 .trash-file { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .trash-file img { display: block; width: 48px; height: 36px; flex: none; object-fit: cover; border-radius: 6px; background: var(--field); }
-.trash-file span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trash-file-info { display: flex; flex-direction: column; min-width: 0; }
+.trash-file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trash-file-meta { display: none; font-size: 12px; line-height: 16px; color: var(--fg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cc-table td.trash-actions { padding-right: 0; text-align: right; white-space: nowrap; }
 .trash-actions > * { vertical-align: middle; }
 .trash-actions .icon-btn { margin-left: 4px; }
@@ -1405,11 +1408,24 @@ a.cc-btn { text-decoration: none; }
 .tags-table { table-layout: fixed; }
 .tags-table th:first-child { width: 44px; }
 .tags-table th:nth-child(3) { width: 72px; text-align: right; }
-.tags-table th:nth-child(4) { width: 52px; }
+.tags-table th:nth-child(4) { width: 84px; }
 .tags-table td { padding-top: 4px; padding-bottom: 4px; vertical-align: middle; }
 .tags-table .check { display: flex; }
 .tags-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tags-count, .tags-actions { text-align: right; }
+.tags-name-btn {
+    max-width: 100%;
+    padding: 0;
+    border: 0;
+    background: none;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: left;
+    color: var(--fg);
+}
+.tags-name-btn:hover { text-decoration: underline; text-underline-offset: 3px; }
+.tags-count, .tags-actions { text-align: right; white-space: nowrap; }
+.tags-actions .icon-btn + .icon-btn { margin-left: 2px; }
 .tags-count { color: var(--fg-muted); font-variant-numeric: tabular-nums; }
 
 /* ---------- sign-in page (login.html, only when IMGY_PASSWORD is set) ---------- */
@@ -1677,7 +1693,8 @@ html { -webkit-tap-highlight-color: transparent; }
     }
     .lb-tab svg.i { width: 22px; height: 22px; color: var(--fg); }
     .lb-tab.active { color: var(--fg); }
-    .lb-tab.active svg.i { color: var(--star); fill: var(--star); }
+    #lightboxFavoriteTab.active svg.i { color: var(--star); fill: var(--star); }
+    #lightboxTagTab.active, #lightboxTagTab.active svg.i { color: var(--ink-text); }
     .lb-tab--warn svg.i { color: var(--danger); }
     .lb-tab:disabled { opacity: 0.45; }
     #lightboxTagTab[data-count]::after { /* how many tags the file has, while they are out of sight */
@@ -1695,6 +1712,7 @@ html { -webkit-tap-highlight-color: transparent; }
         line-height: 16px;
         color: var(--bg);
     }
+    #lightboxTagTab.active::after,
     .lb-panel:has(.tag-flyup-lightbox:not(.hidden)) #lightboxTagTab::after { display: none; }
     .zoom-reset { bottom: calc(78px + env(safe-area-inset-bottom)); right: 12px; }
     /* the sheet's tags fill the bottom, so notices show under the viewer's top row */
@@ -1892,7 +1910,7 @@ html { -webkit-tap-highlight-color: transparent; }
     .tag-flyup-gallery .chip { height: 32px; padding: 0 0 0 10px; border-radius: var(--radius-sm); font-size: 14px; line-height: 20px; }
     .tag-flyup-gallery .chip-label { pointer-events: none; } /* a slip beside the x would leave the editor to filter the gallery */
     .tag-flyup-gallery .chip-x { width: 28px; height: 32px; border-radius: var(--radius-sm); }
-    .tag-flyup-gallery .chip-n { margin-left: 4px; font-size: 13px; }
+    .tag-flyup-gallery .chip-n { font-size: 13px; }
     .tag-flyup-gallery .chip-pick { height: 36px; padding: 0 12px; }
     .flyup-common .chips { max-height: 80px; overflow: hidden; } /* as many as fit on two lines */
     .tag-flyup-gallery .flyup-empty { font-size: 14px; line-height: 32px; }
@@ -1945,11 +1963,12 @@ html { -webkit-tap-highlight-color: transparent; }
     .field-row input[type="range"] { flex: 1 1 auto; width: auto; }
     .shortcuts-columns { grid-template-columns: minmax(0, 1fr); }
     .text-input { font-size: 16px; }
+    .trash-table th:nth-child(2), .trash-table td:nth-child(2),
     .trash-table th:nth-child(3), .trash-table td:nth-child(3) { display: none; }
-    .trash-table th:nth-child(2) { width: 76px; }
-    .trash-table th:nth-child(4) { width: 108px; }
+    .trash-table th:nth-child(4) { width: 104px; }
     .trash-file { gap: 10px; }
     .trash-file img { width: 40px; height: 30px; }
+    .trash-file-meta { display: block; }
     .trash-actions .cc-btn span { display: none; }
 }
 

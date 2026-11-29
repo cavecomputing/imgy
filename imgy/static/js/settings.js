@@ -7,7 +7,8 @@ import { closeOnBackdropClick, showToast, withLoading } from './ui.js';
 import { api } from './api.js';
 import { applyTheme } from './appearance.js';
 import { applyFilters, loadData } from './data.js';
-import { renderLightboxTagBar } from './lightbox.js';
+import { renderFilterBarTags, toggleTagFilter } from './filters.js';
+import { closeLightbox, renderLightboxTagBar } from './lightbox.js';
 
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
 
@@ -40,7 +41,7 @@ export async function loadSettings() {
         const res = await fetch('/api/settings');
         const data = await res.json();
         State.settings = data;
-        if (data.theme) applyTheme(data.theme);
+        applyTheme(data.theme || 'system');
     } catch (err) {
         console.error('Failed to load settings:', err);
         State.settings = {};
@@ -420,9 +421,9 @@ function initTagsEditor() {
         return `
             <tr>
                 <td><label class="check"><input type="checkbox" data-tag="${esc(tag)}" aria-label="Select ${esc(tag)}"${selectedTags.has(tag) ? ' checked' : ''}></label></td>
-                <td class="tags-name" title="${esc(tag)}">${esc(tag)}</td>
+                <td class="tags-name"><button class="tags-name-btn" type="button" data-action="filter" data-tag="${esc(tag)}" title="Show files tagged ${esc(tag)}">${esc(tag)}</button></td>
                 <td class="tags-count"><span class="tag-count-badge${count ? '' : ' orphaned'}">${count}</span></td>
-                <td class="tags-actions"><button class="icon-btn icon-btn--warn icon-btn--sm" type="button" data-tag="${esc(tag)}" title="Delete tag" aria-label="Delete ${esc(tag)}"><svg class="i i-sm" aria-hidden="true"><use href="#i-trash"/></svg></button></td>
+                <td class="tags-actions"><button class="icon-btn icon-btn--sm" type="button" data-action="rename" data-tag="${esc(tag)}" title="Rename tag" aria-label="Rename ${esc(tag)}"><svg class="i i-sm" aria-hidden="true"><use href="#i-pencil"/></svg></button><button class="icon-btn icon-btn--warn icon-btn--sm" type="button" data-action="delete" data-tag="${esc(tag)}" title="Delete tag" aria-label="Delete ${esc(tag)}"><svg class="i i-sm" aria-hidden="true"><use href="#i-trash"/></svg></button></td>
             </tr>`;
     }
 
@@ -466,6 +467,23 @@ function initTagsEditor() {
         }
     }
 
+    async function renameTag(tag) {
+        const input = prompt(`Rename "${tag}" on every file to:`, tag);
+        const newName = input?.trim().toLowerCase();
+        if (!newName || newName === tag) return;
+        await api.post('/api/tags/rename', { old_tag: tag, new_tag: newName });
+        if (State.activeTags.delete(tag)) { State.excludeTags.delete(newName); State.activeTags.add(newName); }
+        if (State.excludeTags.delete(tag)) { State.activeTags.delete(newName); State.excludeTags.add(newName); }
+        selectedTags.clear();
+        await loadData();
+        renderFilterBarTags();
+        const lightboxImage = Elements.lightbox.classList.contains('active') ? getCurrentLightboxImage() : null;
+        if (lightboxImage) renderLightboxTagBar(lightboxImage.tags || [], lightboxImage.filename);
+        await reloadTagGroups();
+        renderTags();
+        showToast(`Renamed "${tag}" to "${newName}"`);
+    }
+
     // A filter change drops the selection, so a bulk delete only ever touches tags you can see
     filterInput.addEventListener('input', () => { selectedTags.clear(); renderTags(); });
     document.querySelectorAll('input[name="tagSort"]').forEach(radio => radio.addEventListener('change', renderTags));
@@ -480,8 +498,16 @@ function initTagsEditor() {
         updateSelection();
     });
     list.addEventListener('click', (e) => {
-        const btn = e.target.closest('button');
-        if (btn) deleteTags([btn.dataset.tag]);
+        const btn = e.target.closest('button[data-action]');
+        if (!btn) return;
+        const { action, tag } = btn.dataset;
+        if (action === 'delete') deleteTags([tag]);
+        else if (action === 'rename') renameTag(tag);
+        else if (action === 'filter') {
+            if (!State.activeTags.has(tag)) toggleTagFilter(tag);
+            closeShortcutsModal();
+            if (Elements.lightbox.classList.contains('active')) closeLightbox();
+        }
     });
     deleteBtn.addEventListener('click', () => deleteTags([...selectedTags]));
 
@@ -532,11 +558,11 @@ function showGalleryOrder() {
     document.querySelectorAll('input[name="galleryOrder"]').forEach(radio => { radio.checked = radio.value === order; });
 }
 
-let currentSection = 'about';
+let currentSection = 'appearance';
 
 function showSettingsSection(section) {
     const sections = Elements.shortcutsModal.querySelectorAll('.settings-section');
-    if (![...sections].some(s => s.dataset.section === section)) section = 'about';
+    if (![...sections].some(s => s.dataset.section === section)) section = 'appearance';
     currentSection = section;
     sections.forEach(s => { s.hidden = s.dataset.section !== section; });
     Elements.shortcutsModal.querySelectorAll('.settings-tab[data-section]').forEach(tab => {
@@ -544,7 +570,7 @@ function showSettingsSection(section) {
         tab.classList.toggle('active', active);
         if (active) {
             tab.setAttribute('aria-current', 'page');
-            tab.scrollIntoView({ block: 'nearest', inline: 'nearest' }); // phones scroll the tabs sideways
+            tab.scrollIntoView({ block: 'nearest', inline: 'center' }); // phones scroll the tabs sideways
         } else {
             tab.removeAttribute('aria-current');
         }

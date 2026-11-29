@@ -36,11 +36,14 @@ async function cleanupOrphans() {
 
 function renderTrashRow(f) {
     const displayName = f.original_name || f.trash_name;
+    const sizeText = formatFileSize(f.size) || '—';
+    const dateText = f.trash_date ? formatShortDate(f.trash_date) : '—';
+    const metaText = [formatFileSize(f.size), f.trash_date ? formatShortDate(f.trash_date) : ''].filter(Boolean).join(' · ');
     const row = document.createElement('tr');
     row.innerHTML = `
-        <td><div class="trash-file"><img src="/thumbnails/.trash/${encodeURIComponent(f.trash_name)}" alt="" loading="lazy"><span title="${esc(displayName)}">${esc(displayName)}</span></div></td>
-        <td class="cc-note">${esc(formatFileSize(f.size) || '—')}</td>
-        <td class="cc-note">${esc(f.trash_date ? formatShortDate(f.trash_date) : '—')}</td>
+        <td><div class="trash-file"><img src="/thumbnails/.trash/${encodeURIComponent(f.trash_name)}" alt="" loading="lazy"><div class="trash-file-info"><span class="trash-file-name" title="${esc(displayName)}">${esc(displayName)}</span>${metaText ? `<span class="trash-file-meta">${esc(metaText)}</span>` : ''}</div></div></td>
+        <td class="cc-note">${esc(sizeText)}</td>
+        <td class="cc-note">${esc(dateText)}</td>
         <td class="trash-actions">
             <button class="cc-btn cc-btn--ghost btn-sm restore" type="button" title="Put it back where it was"><svg class="i i-xs" aria-hidden="true"><use href="#i-restore"/></svg><span>Restore</span></button>
             <button class="icon-btn icon-btn--warn delete" type="button" title="Delete forever" aria-label="Delete ${esc(displayName)} forever"><svg class="i i-sm" aria-hidden="true"><use href="#i-x"/></svg></button>

@@ -83,7 +83,7 @@ export async function startHeaderInlineRename(img, titleEl) {
     document.body.appendChild(sizer);
     const fit = () => {
         sizer.textContent = input.value || ' ';
-        input.style.width = (sizer.offsetWidth + 8) + 'px';
+        input.style.width = (sizer.offsetWidth + 18) + 'px';
     };
     input.addEventListener('input', fit);
     input.setAttribute('aria-label', 'File name');

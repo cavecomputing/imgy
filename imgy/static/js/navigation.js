@@ -72,9 +72,13 @@ export function getFocusedImage() {
     return idx >= 0 ? State.filteredImages[idx] : null;
 }
 
+const EPSILON = 1;
+const ALIGN_TOLERANCE = 4; // subpixel tolerance for cards in the same row or blocks in the same column
+
 function getRectMetrics(el) {
     const rect = el.getBoundingClientRect();
     return {
+        el,
         rect,
         centerX: rect.left + rect.width / 2,
         centerY: rect.top + rect.height / 2
@@ -86,97 +90,182 @@ function getAxisOverlap(a, b, axis) {
     return Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
 }
 
-function scoreDirectionalCandidate(origin, candidate, direction) {
-    const o = origin.rect;
-    const c = candidate.rect;
-    const EPSILON = 1;
-    let primary = 0;
-    let perpendicular = 0;
-    let overlap = 0;
-
-    if (direction === 'left') {
-        if (candidate.centerX >= origin.centerX - EPSILON) return null;
-        primary = Math.max(0, o.left - c.right);
-        perpendicular = Math.abs(candidate.centerY - origin.centerY);
-        overlap = getAxisOverlap(o, c, 'y');
-    } else if (direction === 'right') {
-        if (candidate.centerX <= origin.centerX + EPSILON) return null;
-        primary = Math.max(0, c.left - o.right);
-        perpendicular = Math.abs(candidate.centerY - origin.centerY);
-        overlap = getAxisOverlap(o, c, 'y');
-    } else if (direction === 'up') {
-        if (candidate.centerY >= origin.centerY - EPSILON) return null;
-        primary = Math.max(0, o.top - c.bottom);
-        perpendicular = Math.abs(candidate.centerX - origin.centerX);
-        overlap = getAxisOverlap(o, c, 'x');
-    } else if (direction === 'down') {
-        if (candidate.centerY <= origin.centerY + EPSILON) return null;
-        primary = Math.max(0, c.top - o.bottom);
-        perpendicular = Math.abs(candidate.centerX - origin.centerX);
-        overlap = getAxisOverlap(o, c, 'x');
-    } else {
-        return null;
-    }
-
-    const overlapBonus = overlap > 0 ? Math.min(overlap, 80) : 0;
-    return (primary * 8) + perpendicular - overlapBonus;
+/** Distance from `point` to the interval `[min, max]`, or 0 when `point` lies inside it. */
+function pointToInterval(point, min, max) {
+    return Math.max(0, min - point, point - max);
 }
 
-function findDirectionalElement(originEl, direction, options = {}) {
-    const scope = options.scope || Elements.imageGrid;
-    const selector = options.selector || '.image-card';
-    const candidates = Array.from(scope.querySelectorAll(selector))
-        .filter(el => {
-            if (el === originEl) return false;
-            if (options.excludeGroup && (el === options.excludeGroup || el.closest('.image-group') === options.excludeGroup)) return false;
-            return true;
-        });
-    if (!candidates.length) return null;
+function measuredElements(scope, selector, excludeEl = null) {
+    const result = [];
+    for (const el of scope.querySelectorAll(selector)) {
+        if (el === excludeEl) continue;
+        const m = getRectMetrics(el);
+        if (m.rect.width === 0 || m.rect.height === 0) continue;
+        result.push(m);
+    }
+    return result;
+}
 
-    const origin = getRectMetrics(originEl);
+/** Next card inside `group` in `direction`, or null when `direction` leaves the group. */
+function findGroupInternalTarget(currentCard, group, direction) {
+    const origin = getRectMetrics(currentCard);
+    const candidates = measuredElements(group, '.image-card', currentCard);
+
+    if (direction === 'left' || direction === 'right') {
+        let best = null;
+        let bestGap = Infinity;
+        for (const c of candidates) {
+            if (getAxisOverlap(origin.rect, c.rect, 'y') <= EPSILON) continue;
+            const gap = direction === 'left'
+                ? origin.rect.left - c.rect.right
+                : c.rect.left - origin.rect.right;
+            if (gap < -EPSILON) continue;
+            if (gap < bestGap) {
+                bestGap = gap;
+                best = c.el;
+            }
+        }
+        return best;
+    }
+
+    const inDir = [];
+    for (const c of candidates) {
+        const gap = direction === 'up'
+            ? origin.rect.top - c.rect.bottom
+            : c.rect.top - origin.rect.bottom;
+        if (gap < -EPSILON) continue;
+        inDir.push({ ...c, gap });
+    }
+    if (!inDir.length) return null;
+
+    const minGap = Math.min(...inDir.map(c => c.gap));
     let best = null;
-    let bestScore = Infinity;
-
-    candidates.forEach(el => {
-        const candidate = getRectMetrics(el);
-        if (candidate.rect.width === 0 || candidate.rect.height === 0) return;
-        if (options.requireHorizontalOverlap && ['left', 'right'].includes(direction)) {
-            if (getAxisOverlap(origin.rect, candidate.rect, 'y') === 0) return;
+    let bestDx = Infinity;
+    for (const c of inDir) {
+        if (c.gap > minGap + ALIGN_TOLERANCE) continue;
+        const dx = Math.abs(c.centerX - origin.centerX);
+        if (dx < bestDx - EPSILON) {
+            bestDx = dx;
+            best = c.el;
         }
-        const score = scoreDirectionalCandidate(origin, candidate, direction);
-        if (score === null) return;
-        if (score < bestScore) {
-            best = el;
-            bestScore = score;
-        }
-    });
-
+    }
     return best;
 }
 
-function findDirectionalTopLevelTarget(originCard, direction, excludeGroup) {
-    return findDirectionalElement(originCard, direction, {
-        excludeGroup,
-        selector: ':scope > .image-card, :scope > .image-group'
-    });
+/**
+ * Next top-level block (standalone card or group) in `direction`.
+ * Vertical moves stay in the same masonry column; horizontal moves step into the nearest
+ * column in that direction and pick the block best aligned vertically with `originCard`.
+ */
+function findAdjacentBlock(originBlock, originCard, direction) {
+    const ob = getRectMetrics(originBlock);
+    const oc = originCard === originBlock ? ob : getRectMetrics(originCard);
+    const candidates = measuredElements(
+        Elements.imageGrid,
+        ':scope > .image-card:not(.drag-ghost), :scope > .image-group:not(.drag-ghost)',
+        originBlock
+    );
+
+    if (direction === 'up' || direction === 'down') {
+        let best = null;
+        let bestGap = Infinity;
+        for (const c of candidates) {
+            if (getAxisOverlap(ob.rect, c.rect, 'x') <= EPSILON) continue;
+            const gap = direction === 'up'
+                ? ob.rect.top - c.rect.bottom
+                : c.rect.top - ob.rect.bottom;
+            if (gap < -EPSILON) continue;
+            if (gap < bestGap) {
+                bestGap = gap;
+                best = c.el;
+            }
+        }
+        return best;
+    }
+
+    if (direction === 'left' || direction === 'right') {
+        const inDir = [];
+        for (const c of candidates) {
+            const colGap = direction === 'left'
+                ? ob.rect.left - c.rect.right
+                : c.rect.left - ob.rect.right;
+            if (colGap < -EPSILON) continue;
+            inDir.push({ ...c, colGap });
+        }
+        if (!inDir.length) return null;
+
+        const minColGap = Math.min(...inDir.map(c => c.colGap));
+        let best = null;
+        let bestVGap = Infinity;
+        let bestOverlap = -1;
+        let bestDy = Infinity;
+        for (const c of inDir) {
+            if (c.colGap > minColGap + ALIGN_TOLERANCE) continue;
+            const vGap = pointToInterval(oc.centerY, c.rect.top, c.rect.bottom);
+            const overlap = getAxisOverlap(oc.rect, c.rect, 'y');
+            const dy = Math.abs(c.centerY - oc.centerY);
+            const better = vGap < bestVGap - EPSILON
+                || (Math.abs(vGap - bestVGap) <= EPSILON && (
+                    overlap > bestOverlap + EPSILON
+                    || (Math.abs(overlap - bestOverlap) <= EPSILON && dy < bestDy - EPSILON)
+                ));
+            if (better) {
+                best = c.el;
+                bestVGap = vGap;
+                bestOverlap = overlap;
+                bestDy = dy;
+            }
+        }
+        return best;
+    }
+
+    return null;
 }
 
-function findGroupEntryCard(group, direction, originCard) {
-    const directional = findDirectionalElement(originCard, direction, { scope: group });
-    if (directional) return directional;
+/** Which card inside `group` gets focus when entering from `originCard` in `direction`. */
+function findGroupEntryCard(group, originCard, direction) {
+    const cards = measuredElements(group, '.image-card');
+    if (!cards.length) return null;
+    const oc = getRectMetrics(originCard);
 
-    const origin = getRectMetrics(originCard);
-    const groupCards = Array.from(group.querySelectorAll('.image-card'));
-    let best = null;
-    let bestDist = Infinity;
-    groupCards.forEach(card => {
-        const candidate = getRectMetrics(card);
-        const dist = Math.abs(candidate.centerX - origin.centerX) + Math.abs(candidate.centerY - origin.centerY);
-        if (dist < bestDist) {
-            best = card;
-            bestDist = dist;
+    if (direction === 'up' || direction === 'down') {
+        const edge = direction === 'up'
+            ? Math.max(...cards.map(c => c.rect.bottom))
+            : Math.min(...cards.map(c => c.rect.top));
+        let best = null;
+        let bestDx = Infinity;
+        for (const c of cards) {
+            const onEdge = direction === 'up'
+                ? c.rect.bottom >= edge - ALIGN_TOLERANCE
+                : c.rect.top <= edge + ALIGN_TOLERANCE;
+            if (!onEdge) continue;
+            const dx = Math.abs(c.centerX - oc.centerX);
+            if (dx < bestDx - EPSILON) {
+                bestDx = dx;
+                best = c.el;
+            }
         }
-    });
+        return best;
+    }
+
+    let best = null;
+    let bestVGap = Infinity;
+    let bestDy = Infinity;
+    let bestX = direction === 'left' ? -Infinity : Infinity;
+    for (const c of cards) {
+        const vGap = pointToInterval(oc.centerY, c.rect.top, c.rect.bottom);
+        const dy = Math.abs(c.centerY - oc.centerY);
+        const betterRow = vGap < bestVGap - EPSILON
+            || (Math.abs(vGap - bestVGap) <= EPSILON && dy < bestDy - EPSILON);
+        const sameRow = Math.abs(vGap - bestVGap) <= EPSILON && Math.abs(dy - bestDy) <= EPSILON;
+        const closerSide = direction === 'left' ? c.centerX > bestX : c.centerX < bestX;
+        if (betterRow || (sameRow && closerSide)) {
+            best = c.el;
+            bestVGap = vGap;
+            bestDy = dy;
+            bestX = c.centerX;
+        }
+    }
     return best;
 }
 
@@ -197,19 +286,18 @@ export function navigateGrid(direction) {
     }
 
     const group = currentCard.closest('.image-group');
-    const groupTarget = group ? findDirectionalElement(currentCard, direction, {
-        scope: group,
-        requireHorizontalOverlap: true
-    }) : null;
-    if (groupTarget) {
-        focusCard(groupTarget);
-        return;
+    if (group) {
+        const groupTarget = findGroupInternalTarget(currentCard, group, direction);
+        if (groupTarget) {
+            focusCard(groupTarget);
+            return;
+        }
     }
 
-    const target = findDirectionalTopLevelTarget(currentCard, direction, group);
+    const target = findAdjacentBlock(group || currentCard, currentCard, direction);
     if (!target) return;
     if (target.classList.contains('image-group')) {
-        const entryCard = findGroupEntryCard(target, direction, currentCard);
+        const entryCard = findGroupEntryCard(target, currentCard, direction);
         if (entryCard) focusCard(entryCard);
         return;
     }

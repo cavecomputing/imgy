@@ -124,16 +124,20 @@ def _build_listing():
     images = []
     new_metadata = []
     updated_metadata = []
+    now = time.time()
     for path, rel_path, st in walk_active_files():
         meta = metadata.get(rel_path)
+        # A size that can't be read is stored as 0 so the file isn't probed again on every rebuild.
+        # A file written in the last minute may still be on its way in (a copy, a sync), so its
+        # size stays empty and the next rebuild reads it again.
+        unreadable = 0 if now - st.st_mtime > 60 else None
         if meta is None:
             w, h = read_dimensions(path, rel_path)
             created_at = st.st_mtime
-            # Store (0, 0) when probing fails so unreadable files aren't re-probed on every rebuild.
-            new_metadata.append((rel_path, created_at, w or 0, h or 0))
+            new_metadata.append((rel_path, created_at, w or unreadable, h or unreadable))
         elif meta['width'] is None:
             w, h = read_dimensions(path, rel_path)
-            updated_metadata.append((w or 0, h or 0, rel_path))
+            updated_metadata.append((w or unreadable, h or unreadable, rel_path))
             created_at = meta['created_at']
         else:
             created_at, w, h = meta['created_at'], meta['width'], meta['height']

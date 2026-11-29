@@ -9,16 +9,35 @@ import { deleteImage, removeTags, replaceImage, toggleFavorite, updateLocalState
 import { closeLightboxTagFlyup, openLightboxTagFlyup, toggleLightboxTagFlyup } from './flyup.js';
 import { toggleTagFilter } from './filters.js';
 import { clearCardFocus } from './navigation.js';
+import { scrollToIndex } from './grid.js';
 
 const FILE_TYPES = { jpg: 'JPEG', jpeg: 'JPEG', png: 'PNG', gif: 'GIF', webp: 'WebP', bmp: 'BMP' };
 const STRIP_REACH = 4; // files the strip shows on each side of the open one
+const PREVIEW_MAX_DIM = 2400;
+const PREVIEW_MIN_BYTES = 1_500_000;
+const GRACE_THUMB_MS = 40;   // brief wait for HTTP-cached / LAN decode before flashing the blurred thumbnail
+const SETTLE_WORK_MS = 140;  // pause before prefetching neighbors, upgrading to raw original, and fetching EXIF
+const RAPID_STEP_MS = 180;   // faster stepping skips cloning/fading the blurred ambient layer
+const EXIF_CACHE_MAX = 200;
+const IS_COARSE = matchMedia('(pointer: coarse)').matches;
+const CACHE_MAX_ENTRIES = IS_COARSE ? 6 : 12;
+const CACHE_MAX_BYTES = (IS_COARSE ? 64 : 180) * 1024 * 1024;
 
-// Images loading in the background: the original on screen (and its thumbnail while that stands in)
-// and, once it is up, the originals on either side, downloaded and decoded so arrowing to them shows
-// them at once (they stay in the browser's cache afterwards). Moving on or closing drops them, so
-// the viewer never holds more than three originals.
-let loaders = [];
-const decoded = new WeakSet(); // the neighbours whose original has decoded, so it draws at once
+// Memory-bounded decoded LRU cache (url -> { img, decoded, failed, bytes, aborted, promise }).
+// Keeps recently viewed and prefetched images decoded in RAM so stepping back/forth is instant,
+// while aborting stale in-flight downloads so poor remote connections are never clogged.
+const imageCache = new Map();
+const exifCache = new Map();
+let exifController = null;
+let exifTimer = 0;
+let settleTimer = 0;
+let lastNavDir = 1;
+let lastStepAt = 0;
+let shownFilename = null;
+let openedFilename = null;
+let lightboxHistoryPushed = false;
+let ignoringPop = 0;
+let pannedWithMouse = false;
 let shownVersion = 0; // bumped for each file shown and on closing, so a load that finishes late knows it is stale
 let fadingAmbient = null; // a copy of the last file's glow, fading out over the new one
 let flight = null; // the viewer opening out of a card or closing into one, while it does (flyViewer())
@@ -40,30 +59,187 @@ let arriving = null;
 const PEEK_GAP = 16; // between a file and its neighbour while they slide
 const SETTLE_MS = 280; // a glide not set by the finger's speed
 
-function loadInBackground(url) {
-    const loader = new Image();
-    loader.src = url;
-    loaders.push(loader);
-    return loader;
+function needsPreview(img) {
+    if (!img || isVideo(img.filename)) return false;
+    if (getExtension(img.filename).toLowerCase() === '.gif') return false;
+    return (img.width || 0) > PREVIEW_MAX_DIM
+        || (img.height || 0) > PREVIEW_MAX_DIM
+        || (img.size || 0) > PREVIEW_MIN_BYTES;
 }
 
-/** Drop every background load but `keep`, aborting downloads still in flight. */
-function stopBackgroundLoads(keep) {
-    for (const loader of loaders) {
-        if (loader !== keep) loader.removeAttribute('src');
+function previewUrlFor(img) {
+    return needsPreview(img) ? img.url.replace(/^\/images\//, '/previews/') : img.url;
+}
+
+function estimatedBytes(img, isPreview) {
+    let w = img?.width || 1600, h = img?.height || 1200;
+    if (isPreview && Math.max(w, h) > PREVIEW_MAX_DIM) {
+        const scale = PREVIEW_MAX_DIM / Math.max(w, h);
+        w = Math.round(w * scale);
+        h = Math.round(h * scale);
     }
-    loaders = keep ? [keep] : [];
+    return w * h * 4;
 }
 
-function preloadNeighbours() {
+function touchCache(url, entry) {
+    imageCache.delete(url);
+    imageCache.set(url, entry);
+}
+
+function protectedCacheUrls() {
+    const keep = new Set();
+    const cur = getCurrentLightboxImage();
+    if (Elements.lightbox.classList.contains('active') && cur && !isVideo(cur.filename)) {
+        keep.add(cur.url);
+        keep.add(previewUrlFor(cur));
+    }
+    return keep;
+}
+
+function evictImageCache(extraKeep = null) {
+    const keep = protectedCacheUrls();
+    if (extraKeep) for (const u of extraKeep) keep.add(u);
+    let totalBytes = 0;
+    for (const entry of imageCache.values()) totalBytes += entry.bytes;
+    for (const [url, entry] of imageCache) {
+        if (imageCache.size <= CACHE_MAX_ENTRIES && totalBytes <= CACHE_MAX_BYTES) break;
+        if (keep.has(url)) continue;
+        if (!entry.decoded) entry.img.removeAttribute('src');
+        entry.aborted = true;
+        imageCache.delete(url);
+        totalBytes -= entry.bytes;
+    }
+}
+
+/** Abort downloads still in flight (except `keepUrls`), while preserving already-decoded entries in LRU. */
+function abortInFlight(keepUrls = new Set()) {
+    for (const [url, entry] of [...imageCache]) {
+        if (entry.decoded || keepUrls.has(url)) continue;
+        entry.aborted = true;
+        entry.img.removeAttribute('src');
+        imageCache.delete(url);
+    }
+}
+
+function loadCached(url, estBytes = 4 * 1024 * 1024) {
+    const existing = imageCache.get(url);
+    if (existing && !existing.failed && !existing.aborted) {
+        touchCache(url, existing);
+        return existing;
+    }
+    const el = new Image();
+    el.decoding = 'async';
+    el.src = url;
+    const entry = { img: el, decoded: false, failed: false, bytes: estBytes, aborted: false, promise: null };
+    entry.promise = el.decode().then(() => {
+        if (entry.aborted) return false;
+        entry.decoded = true;
+        entry.bytes = (el.naturalWidth || 1) * (el.naturalHeight || 1) * 4;
+        evictImageCache(new Set([url]));
+        return !!el.naturalWidth;
+    }, () => {
+        if (!entry.aborted) {
+            entry.failed = true;
+            if (imageCache.get(url) === entry) imageCache.delete(url);
+        }
+        return false;
+    });
+    imageCache.set(url, entry);
+    evictImageCache(new Set([url]));
+    return entry;
+}
+
+/** Pre-warm an image's display tier ahead of opening or clicking it (gallery pointerdown / filmstrip hover). */
+export function warmImage(img) {
+    if (!img || isVideo(img.filename)) return;
+    const url = previewUrlFor(img);
+    if (imageCache.has(url) || imageCache.has(img.url)) return;
+    let inFlight = 0;
+    for (const entry of imageCache.values()) if (!entry.decoded) inFlight++;
+    if (inFlight >= 2) return;
+    loadCached(url, estimatedBytes(img, url !== img.url));
+}
+
+function cancelSettledWork() {
+    clearTimeout(settleTimer);
+    settleTimer = 0;
+}
+
+function neighbourFile(offset) {
     const files = State.filteredImages;
-    for (const dir of [1, -1]) {
-        const img = files[(State.currentImageIndex + dir + files.length) % files.length];
-        // Videos stream when played, so only images are fetched ahead
-        if (img === getCurrentLightboxImage() || isVideo(img.filename)) continue;
-        const loader = loadInBackground(img.url);
-        loader.decode().then(() => decoded.add(loader), () => {}); // decode() waits for the download
+    if (files.length <= 1) return null;
+    const img = files[(State.currentImageIndex + offset + files.length) % files.length];
+    return img === getCurrentLightboxImage() || isVideo(img.filename) ? null : img;
+}
+
+/** Fetch and swap in the untouched raw original for the open image (preserving zoom and pan). */
+function ensureFullResolution({ urgent = false } = {}) {
+    const img = getCurrentLightboxImage();
+    if (!img || isVideo(img.filename) || !Elements.lightbox.classList.contains('active')) return;
+    const fullUrl = img.url;
+    if (Elements.lightboxImage.getAttribute('src') === fullUrl) return;
+    const version = shownVersion;
+    if (urgent) {
+        cancelSettledWork();
+        abortInFlight(new Set([fullUrl, previewUrlFor(img)]));
     }
+    const entry = loadCached(fullUrl, estimatedBytes(img, false));
+    const apply = () => {
+        if (version !== shownVersion || !Elements.lightbox.classList.contains('active')) return;
+        if (!entry.decoded || !entry.img.naturalWidth) return;
+        showImage(img, fullUrl);
+        const pUrl = previewUrlFor(img);
+        if (pUrl !== fullUrl) imageCache.delete(pUrl);
+    };
+    if (entry.decoded) apply();
+    else entry.promise.then(ok => { if (ok) apply(); });
+}
+
+/**
+ * Once navigation settles, warm the next display preview first (fast even over poor remote links),
+ * then upgrade the current image to its lossless raw original, then warm -dir and +2*dir previews.
+ */
+function scheduleSettledWork(version) {
+    cancelSettledWork();
+    settleTimer = setTimeout(async () => {
+        settleTimer = 0;
+        if (version !== shownVersion || !Elements.lightbox.classList.contains('active')) return;
+        const cur = getCurrentLightboxImage();
+        if (!cur) return;
+
+        // 1. Immediate next in travel direction (display preview for large files, original for small)
+        const nextImg = neighbourFile(lastNavDir);
+        if (nextImg) {
+            const nextUrl = previewUrlFor(nextImg);
+            if (!imageCache.has(nextUrl) && !imageCache.has(nextImg.url)) {
+                await loadCached(nextUrl, estimatedBytes(nextImg, nextUrl !== nextImg.url)).promise;
+            }
+        }
+        if (version !== shownVersion || !Elements.lightbox.classList.contains('active')) return;
+
+        // 2. Upgrade current image from display preview to untouched raw original
+        if (!isVideo(cur.filename) && Elements.lightboxImage.getAttribute('src') !== cur.url) {
+            const fullEntry = loadCached(cur.url, estimatedBytes(cur, false));
+            const ok = fullEntry.decoded ? true : await fullEntry.promise;
+            if (version !== shownVersion || !Elements.lightbox.classList.contains('active')) return;
+            if (ok && fullEntry.img.naturalWidth) {
+                showImage(cur, cur.url);
+                const pUrl = previewUrlFor(cur);
+                if (pUrl !== cur.url) imageCache.delete(pUrl);
+            }
+        }
+        if (version !== shownVersion || !Elements.lightbox.classList.contains('active')) return;
+
+        // 3. Opposite neighbor and one extra step ahead in travel direction
+        for (const offset of [-lastNavDir, lastNavDir * 2]) {
+            if (version !== shownVersion || !Elements.lightbox.classList.contains('active')) return;
+            const target = neighbourFile(offset);
+            if (!target) continue;
+            const url = previewUrlFor(target);
+            if (imageCache.has(url) || imageCache.has(target.url)) continue;
+            await loadCached(url, estimatedBytes(target, url !== target.url)).promise;
+        }
+    }, SETTLE_WORK_MS);
 }
 
 /**
@@ -81,11 +257,13 @@ function fitToFile(el, img) {
 
 function showImage(img, src) {
     const el = Elements.lightboxImage;
-    const sharpening = src === img.url && el.getAttribute('src') === img.thumbnail_url;
+    const isThumb = src === img.thumbnail_url && img.thumbnail_url !== img.url;
+    const upgrading = shownFilename === img.filename && !isThumb;
+    shownFilename = img.filename;
     fitToFile(el, img);
     el.style.display = '';
     el.alt = getImageBaseName(img.filename);
-    el.classList.toggle('switching', src !== img.url);
+    el.classList.toggle('switching', isThumb);
     el.src = src;
     // After a swipe the neighbour that slid in stands in until the img can draw the new file: until
     // then the img would go on drawing the last one (Safari does, for as long as a big original
@@ -97,7 +275,7 @@ function showImage(img, src) {
             el.style.visibility = '';
         });
     }
-    if (sharpening) return;
+    if (upgrading) return;
     resetZoom();
     el.style.transition = 'none';
     getComputedStyle(el).opacity; // applies the changes while transitions are off
@@ -164,14 +342,20 @@ export function openLightbox(idx) {
     land();
     State.lightboxScrollY = window.scrollY;
     State.currentImageIndex = idx;
+    openedFilename = State.filteredImages[idx]?.filename ?? null;
+    shownFilename = null;
     const card = cardPicture(idx);
     updateLightboxContent();
     Elements.lightbox.classList.add('active');
     document.body.style.overflow = 'hidden';
+    if (!lightboxHistoryPushed) {
+        history.pushState({ ...history.state, imgyLightbox: true }, '');
+        lightboxHistoryPushed = true;
+    }
     flyViewer(card, true);
 }
 
-export function closeLightbox() {
+export function closeLightbox({ fromHistory = false } = {}) {
     if (!Elements.lightbox.classList.contains('active')) return;
     // The file closes from wherever a drag, the zoom or the opening has it
     const media = shownMedia();
@@ -181,8 +365,15 @@ export function closeLightbox() {
     if (media.tagName === 'VIDEO') media.pause();
     closeLightboxTagFlyup();
     shownVersion++;
-    stopBackgroundLoads();
+    shownFilename = null;
+    cancelSettledWork();
+    clearTimeout(exifTimer);
+    exifController?.abort();
+    exifController = null;
+    abortInFlight();
     const restoreFilename = getCurrentLightboxImage()?.filename;
+    const movedInLightbox = restoreFilename && restoreFilename !== openedFilename;
+    openedFilename = null;
     cancelDrag();
     dropArriving();
     Elements.lightboxImage.style.visibility = '';
@@ -193,12 +384,23 @@ export function closeLightbox() {
     clearCardFocus(); // the redraw may leave the old outline on a card that keys no longer act on
     applyFilters();
     // Arrow keys carry on from the file that was open (the redraw may have moved it)
-    if (restoreFilename) State.focusedCardIndex = State.filteredImages.findIndex(img => img.filename === restoreFilename);
-    if (State.lightboxScrollY != null) {
+    const restoreIdx = restoreFilename ? State.filteredImages.findIndex(img => img.filename === restoreFilename) : -1;
+    State.focusedCardIndex = restoreIdx;
+    if (movedInLightbox && restoreIdx >= 0) {
+        State.lightboxScrollY = null;
+        scrollToIndex(restoreIdx);
+    } else if (State.lightboxScrollY != null) {
         window.scrollTo(0, State.lightboxScrollY);
         State.lightboxScrollY = null;
     }
     flyViewer(cardPicture(State.focusedCardIndex), false, from, dismiss);
+    if (!fromHistory && lightboxHistoryPushed) {
+        lightboxHistoryPushed = false;
+        ignoringPop++;
+        history.back();
+    } else if (fromHistory) {
+        lightboxHistoryPushed = false;
+    }
 }
 
 /** Take the viewer off the screen once it has flown back into the gallery, letting go of what it held. */
@@ -223,11 +425,15 @@ export function updateLightboxContent() {
     const img = getCurrentLightboxImage();
     if (!img) return;
 
-    const targetUrl = img.url;
+    const now = performance.now();
+    const rapid = now - lastStepAt < RAPID_STEP_MS;
+    lastStepAt = now;
+
+    const fullUrl = img.url;
+    const displayUrl = previewUrlFor(img);
     const videoMode = isVideo(img.filename);
-    // An original fetched ahead is kept: it goes straight up if decoded, else it is waited for
-    const original = loaders.find(loader => loader.getAttribute('src') === targetUrl);
-    stopBackgroundLoads(original);
+    cancelSettledWork();
+    abortInFlight(videoMode ? new Set() : new Set([displayUrl, fullUrl]));
     const version = ++shownVersion;
 
     // Remove any existing video element
@@ -235,6 +441,7 @@ export function updateLightboxContent() {
     if (existingVideo) { existingVideo.pause(); existingVideo.remove(); }
 
     if (videoMode) {
+        shownFilename = img.filename;
         Elements.lightboxImage.style.display = 'none';
         Elements.lightboxImage.removeAttribute('src'); // drops the last picture while the video plays
         Elements.resetZoomBtn.style.display = 'none';
@@ -246,43 +453,64 @@ export function updateLightboxContent() {
         video.className = 'lightbox-video';
         video.controls = true;
         video.autoplay = true;
-        video.src = targetUrl;
+        video.src = fullUrl;
         video.poster = img.thumbnail_url;
         fitToFile(video, img); // else it opens at the poster's size and grows once the video's own size is known
         video.onerror = () => showToast('This video format may not be supported by your browser');
-        // Once it has a first frame, the files on either side load ahead as they do for an image
-        video.addEventListener('loadeddata', () => { if (version === shownVersion) preloadNeighbours(); }, { once: true });
+        // Once it has a first frame, warm the next file as images do
+        video.addEventListener('loadeddata', () => { if (version === shownVersion) scheduleSettledWork(version); }, { once: true });
         Elements.lightboxContent.insertBefore(video, Elements.prevImageBtn);
     } else {
         Elements.resetZoomBtn.style.display = '';
-        // The original goes up once it has loaded and decoded, so it draws at once. Until then its
-        // thumbnail stands in, from when that can draw; until then the last file stays up, so no frame
-        // shows an empty box or the last picture squeezed into this file's box.
-        const loader = original ?? loadInBackground(targetUrl);
-        const stillShown = () => version === shownVersion; // not moved on or closed
-        // The neighbours wait for this file's first frame, so their decoding doesn't hold it up
-        const preloadAfterFrame = () => requestAnimationFrame(() => setTimeout(() => { if (stillShown()) preloadNeighbours(); }));
-        if (decoded.has(loader) || Elements.lightboxImage.getAttribute('src') === targetUrl) { // or already up, on a redraw
-            showImage(img, targetUrl);
-            preloadAfterFrame();
+        const stillShown = () => version === shownVersion;
+        const scheduleAfterFrame = () => requestAnimationFrame(() => { if (stillShown()) scheduleSettledWork(version); });
+        const fullEntry = imageCache.get(fullUrl);
+        const displayEntry = imageCache.get(displayUrl);
+
+        if (fullEntry?.decoded || Elements.lightboxImage.getAttribute('src') === fullUrl) {
+            if (fullEntry) touchCache(fullUrl, fullEntry);
+            showImage(img, fullUrl);
+            scheduleAfterFrame();
+        } else if (displayUrl !== fullUrl && displayEntry?.decoded) {
+            touchCache(displayUrl, displayEntry);
+            showImage(img, displayUrl);
+            scheduleAfterFrame();
         } else {
-            const thumbnail = loadInBackground(img.thumbnail_url);
-            let settled = false; // the original is up, or failed to load
-            const showThumbnail = () => { if (stillShown() && !settled) showImage(img, img.thumbnail_url); };
-            if (thumbnail.complete && thumbnail.naturalWidth) showThumbnail();
-            else thumbnail.decode().then(showThumbnail, () => {});
-            loader.decode().catch(() => {}).then(() => {
+            const entry = loadCached(displayUrl, estimatedBytes(img, displayUrl !== fullUrl));
+            let settled = false;
+            const showThumb = () => {
+                if (!stillShown() || settled) return;
+                const thumb = new Image();
+                thumb.src = img.thumbnail_url;
+                const draw = () => { if (stillShown() && !settled) showImage(img, img.thumbnail_url); };
+                if (thumb.complete && thumb.naturalWidth) draw();
+                else thumb.decode().then(draw, () => {});
+            };
+            // Wait a tiny grace window before flashing the blurred thumbnail: HTTP-cached or fast-LAN
+            // decodes finish within ~10-35 ms and then appear straight away with zero blur flash.
+            const thumbTimer = setTimeout(showThumb, GRACE_THUMB_MS);
+            entry.promise.then((ok) => {
+                clearTimeout(thumbTimer);
                 if (!stillShown()) return;
                 settled = true;
-                // An original that didn't load leaves its thumbnail up, unblurred
-                showImage(img, loader.naturalWidth ? targetUrl : img.thumbnail_url);
-                Elements.lightboxImage.classList.remove('switching');
-                preloadAfterFrame();
+                if (ok && entry.img.naturalWidth) {
+                    showImage(img, displayUrl);
+                    scheduleAfterFrame();
+                } else if (displayUrl !== fullUrl) {
+                    // Preview failed: fall back directly to the untouched original
+                    ensureFullResolution({ urgent: true });
+                    scheduleAfterFrame();
+                } else {
+                    // Original failed: leave thumbnail up, unblurred
+                    showImage(img, img.thumbnail_url);
+                    Elements.lightboxImage.classList.remove('switching');
+                    scheduleAfterFrame();
+                }
             });
         }
     }
 
-    showAmbient(img.thumbnail_url);
+    showAmbient(img.thumbnail_url, rapid);
     renderLightboxStrip();
     Elements.lightboxHeaderFilename.textContent = getImageBaseName(img.filename);
     Elements.lightboxHeaderExt.textContent = getExtension(img.filename);
@@ -296,16 +524,16 @@ export function updateLightboxContent() {
 
     renderLightboxTagBar(img.tags || [], img.filename);
     renderLightboxMeta(img);
-    renderLightboxExif(img.filename);
+    renderLightboxExif(img, rapid);
 }
 
 /** The blurred glow behind the file: the last file's fades out over it instead of the whole room changing colour in one frame. */
-function showAmbient(url) {
+function showAmbient(url, skipFade = false) {
     const ambient = Elements.lightboxAmbient;
     const last = ambient.getAttribute('src');
     if (last === url) return;
     fadingAmbient?.remove(); // arrowing quickly fades from the newest glow only
-    if (last && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    if (last && !skipFade && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
         const fading = fadingAmbient = ambient.cloneNode();
         fading.removeAttribute('id');
         ambient.after(fading);
@@ -314,13 +542,46 @@ function showAmbient(url) {
     ambient.src = url;
 }
 
-/** The thumbnails of the files on either side, to jump to; hidden when the file is alone. */
+/** The thumbnails of the files on either side, to jump to; hidden when the file is alone. Reuses DOM nodes to avoid flicker. */
 function renderLightboxStrip() {
+    const strip = Elements.lightboxStrip;
     const files = State.filteredImages;
     const current = State.currentImageIndex;
+    if (files.length <= 1) { strip.textContent = ''; return; }
     const first = Math.max(0, current - STRIP_REACH);
-    const near = files.length > 1 ? files.slice(first, current + STRIP_REACH + 1) : [];
-    Elements.lightboxStrip.innerHTML = near.map((file, i) => `<button type="button" role="listitem" data-idx="${first + i}" aria-label="${esc(getDisplayFilename(file.filename))}"${first + i === current ? ' aria-current="true"' : ''}><img src="${esc(file.thumbnail_url)}" alt="" draggable="false"></button>`).join('');
+    const last = Math.min(files.length - 1, current + STRIP_REACH);
+
+    const existing = new Map();
+    for (const btn of strip.children) {
+        existing.set(`${btn.dataset.idx}:${btn.firstElementChild?.getAttribute('src')}`, btn);
+    }
+    const desired = [];
+    for (let idx = first; idx <= last; idx++) {
+        const file = files[idx];
+        const key = `${idx}:${file.thumbnail_url}`;
+        let btn = existing.get(key);
+        if (!btn) {
+            btn = document.createElement('button');
+            btn.type = 'button';
+            btn.setAttribute('role', 'listitem');
+            btn.dataset.idx = idx;
+            btn.setAttribute('aria-label', getDisplayFilename(file.filename));
+            const thumb = document.createElement('img');
+            thumb.src = file.thumbnail_url;
+            thumb.alt = '';
+            thumb.draggable = false;
+            btn.append(thumb);
+        } else {
+            existing.delete(key);
+        }
+        if (idx === current) btn.setAttribute('aria-current', 'true');
+        else btn.removeAttribute('aria-current');
+        desired.push(btn);
+    }
+    for (const stale of existing.values()) stale.remove();
+    desired.forEach((btn, i) => {
+        if (strip.children[i] !== btn) strip.insertBefore(btn, strip.children[i] || null);
+    });
 }
 
 function describeType(filename) {
@@ -359,37 +620,73 @@ export function renderLightboxMeta(img) {
     Elements.lightboxMetaLine.textContent = parts.join(' · ');
 }
 
-async function renderLightboxExif(filename) {
+function applyExifRows(data) {
     const el = Elements.lightboxExif;
-    el.textContent = '';
+    const rows = [];
+    if (data.date) {
+        // EXIF date format: "YYYY:MM:DD HH:MM:SS"
+        const parts = data.date.split(' ');
+        const datePart = parts[0]?.replace(/:/g, '-');
+        const d = new Date(datePart + (parts[1] ? 'T' + parts[1] : ''));
+        if (!isNaN(d)) rows.push(['Taken', d.toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })]);
+    }
+    if (data.camera) rows.push(['Camera', data.camera]);
+    const exposure = [data.aperture, data.shutter, data.iso].filter(Boolean).join(' · ');
+    if (exposure) rows.push(['Exposure', exposure]);
+    if (data.focal_length) rows.push(['Focal length', data.focal_length]);
+    if (!rows.length) {
+        el.textContent = 'No camera data (EXIF) in this file.';
+        return;
+    }
+    Elements.lightboxMeta.insertAdjacentHTML('beforeend', rows.map(([label, value]) => `<tr class="exif"><td>${esc(label)}</td><td>${esc(value)}</td></tr>`).join(''));
+}
+
+function renderLightboxExif(img, debounce = false) {
+    clearTimeout(exifTimer);
+    exifTimer = 0;
+    exifController?.abort();
+    exifController = null;
+    Elements.lightboxExif.textContent = '';
     Elements.lightboxMeta.querySelectorAll('tr.exif').forEach(tr => tr.remove());
-    if (isVideo(filename)) return;
-    // Responses can arrive after the user has moved to another file or closed the lightbox
-    const isStale = () => getCurrentLightboxImage()?.filename !== filename || !Elements.lightbox.classList.contains('active');
-    try {
-        const res = await fetch(`/api/exif/${encodeURIComponent(filename)}`);
-        if (!res.ok || isStale()) return;
-        const data = await res.json();
-        if (isStale()) return;
-        const rows = [];
-        if (data.date) {
-            // EXIF date format: "YYYY:MM:DD HH:MM:SS"
-            const parts = data.date.split(' ');
-            const datePart = parts[0]?.replace(/:/g, '-');
-            const d = new Date(datePart + (parts[1] ? 'T' + parts[1] : ''));
-            if (!isNaN(d)) rows.push(['Taken', d.toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })]);
+    if (!img || isVideo(img.filename)) return;
+
+    const cacheKey = img.url;
+    if (exifCache.has(cacheKey)) {
+        const cached = exifCache.get(cacheKey);
+        exifCache.delete(cacheKey);
+        exifCache.set(cacheKey, cached);
+        applyExifRows(cached);
+        return;
+    }
+
+    const filename = img.filename;
+    const queryIndex = img.url.indexOf('?');
+    const versionQuery = queryIndex >= 0 ? img.url.slice(queryIndex) : '';
+    const fetchExif = async () => {
+        const isStale = () => getCurrentLightboxImage()?.url !== cacheKey || !Elements.lightbox.classList.contains('active');
+        const controller = new AbortController();
+        exifController = controller;
+        try {
+            const res = await fetch(`/api/exif/${encodeURIComponent(filename)}${versionQuery}`, { signal: controller.signal });
+            if (!res.ok || isStale()) return;
+            const data = await res.json();
+            if (isStale()) return;
+            exifCache.set(cacheKey, data);
+            if (exifCache.size > EXIF_CACHE_MAX) exifCache.delete(exifCache.keys().next().value);
+            applyExifRows(data);
+        } catch {
+            // Aborted or EXIF unavailable — silently skip
+        } finally {
+            if (exifController === controller) exifController = null;
         }
-        if (data.camera) rows.push(['Camera', data.camera]);
-        const exposure = [data.aperture, data.shutter, data.iso].filter(Boolean).join(' · ');
-        if (exposure) rows.push(['Exposure', exposure]);
-        if (data.focal_length) rows.push(['Focal length', data.focal_length]);
-        if (!rows.length) {
-            el.textContent = 'No camera data (EXIF) in this file.';
-            return;
-        }
-        Elements.lightboxMeta.insertAdjacentHTML('beforeend', rows.map(([label, value]) => `<tr class="exif"><td>${esc(label)}</td><td>${esc(value)}</td></tr>`).join(''));
-    } catch (e) {
-        // EXIF unavailable — silently skip
+    };
+
+    if (debounce) {
+        exifTimer = setTimeout(() => {
+            if (getCurrentLightboxImage()?.url === cacheKey && Elements.lightbox.classList.contains('active')) fetchExif();
+        }, 120);
+    } else {
+        fetchExif();
     }
 }
 
@@ -462,13 +759,15 @@ function updateTransform() {
 
 // Zoom at least 10x, and far enough that a big image's own pixels can reach 4 screen pixels
 function maxZoom() {
-    return Math.max(10, 4 * Elements.lightboxImage.naturalWidth / (State.dimensions.imgWidth || Infinity));
+    const nativeWidth = getCurrentLightboxImage()?.width || Elements.lightboxImage.naturalWidth;
+    return Math.max(10, 4 * nativeWidth / (State.dimensions.imgWidth || Infinity));
 }
 
 function zoomToward(newScale, focalX, focalY) {
     const oldScale = State.zoom.scale;
     newScale = Math.min(Math.max(1, newScale), maxZoom());
     if (newScale === oldScale) return;
+    if (newScale > 1) ensureFullResolution({ urgent: true });
     const rect = Elements.lightboxContent.getBoundingClientRect();
     const cx = focalX - rect.left - rect.width / 2;
     const cy = focalY - rect.top - rect.height / 2;
@@ -483,6 +782,7 @@ function startSmoothZoom(factor, focalX, focalY) {
     const sz = State.zoom;
     if (!sz._smoothTarget) sz._smoothTarget = sz.scale;
     sz._smoothTarget = Math.min(Math.max(1, sz._smoothTarget * factor), maxZoom());
+    if (sz._smoothTarget > 1) ensureFullResolution({ urgent: true });
     sz._focalX = focalX;
     sz._focalY = focalY;
     if (sz._smoothRAF) return;
@@ -505,6 +805,52 @@ function startSmoothZoom(factor, focalX, focalY) {
         sz._smoothRAF = requestAnimationFrame(animate);
     };
     sz._smoothRAF = requestAnimationFrame(animate);
+}
+
+/** Zoom toward the centre of the viewer by `factor` (used by + / - keyboard shortcuts). */
+export function zoomBy(factor) {
+    if (!Elements.lightbox.classList.contains('active') || Elements.lightboxImage.style.display === 'none') return;
+    updateCachedDimensions();
+    const rect = Elements.lightboxContent.getBoundingClientRect();
+    startSmoothZoom(factor, rect.left + rect.width / 2, rect.top + rect.height / 2);
+}
+
+/** Toggle between 1:1 native image pixels (accounting for devicePixelRatio) and fit-to-viewer. */
+export function zoomActualPixels() {
+    const img = getCurrentLightboxImage();
+    if (!img || isVideo(img.filename) || !Elements.lightbox.classList.contains('active')) return;
+    updateCachedDimensions();
+    const fittedWidth = State.dimensions.imgWidth;
+    const nativeWidth = img.width || Elements.lightboxImage.naturalWidth;
+    if (!fittedWidth || !nativeWidth) return;
+    const target = Math.min(maxZoom(), (nativeWidth / (window.devicePixelRatio || 1)) / fittedWidth);
+    if (target <= 1.05 || Math.abs(State.zoom.scale - target) / target < 0.08) {
+        resetZoom();
+        return;
+    }
+    ensureFullResolution({ urgent: true });
+    const rect = Elements.lightboxContent.getBoundingClientRect();
+    const factor = target / (State.zoom._smoothTarget || State.zoom.scale);
+    startSmoothZoom(factor, rect.left + rect.width / 2, rect.top + rect.height / 2);
+}
+
+export function toggleLightboxVideo() {
+    const video = Elements.lightboxContent.querySelector('video.lightbox-video');
+    if (!video) return false;
+    if (video.paused) video.play().catch(() => {});
+    else video.pause();
+    return true;
+}
+
+export function jumpToImage(index) {
+    const len = State.filteredImages.length;
+    if (!len) return;
+    const clamped = Math.min(Math.max(0, index), len - 1);
+    if (clamped === State.currentImageIndex) return;
+    lastNavDir = clamped > State.currentImageIndex ? 1 : -1;
+    closeLightboxTagFlyup();
+    State.currentImageIndex = clamped;
+    updateLightboxContent();
 }
 
 /** Zoom a fitted image in toward a point, or a zoomed one back out to fit. */
@@ -560,8 +906,11 @@ function makePeek(dir) {
     peek.className = 'lb-peek';
     peek.alt = '';
     peek.draggable = false;
-    // The original if it has been fetched ahead, else the thumbnail the gallery already has
-    peek.src = loaders.some(l => decoded.has(l) && l.getAttribute('src') === file.url) ? file.url : file.thumbnail_url;
+    // Highest quality already decoded in LRU: original, else 2400px preview, else gallery thumbnail
+    const previewUrl = previewUrlFor(file);
+    peek.src = imageCache.get(file.url)?.decoded ? file.url
+        : imageCache.get(previewUrl)?.decoded ? previewUrl
+        : file.thumbnail_url;
     fitToFile(peek, file);
     Elements.lightboxContent.append(peek);
     const media = shownMedia();
@@ -707,6 +1056,7 @@ function endDrag() {
 
 export function navigateImage(dir) {
     if (State.filteredImages.length <= 1) return;
+    lastNavDir = dir < 0 ? -1 : 1;
     closeLightboxTagFlyup();
 
     // filteredImages is already in grid order, with group members next to each other
@@ -731,9 +1081,33 @@ export function initLightbox() {
     Elements.lightboxStrip.addEventListener('click', (e) => {
         const button = e.target.closest('button');
         if (!button || button.hasAttribute('aria-current')) return;
-        closeLightboxTagFlyup();
-        State.currentImageIndex = Number(button.dataset.idx);
-        updateLightboxContent();
+        jumpToImage(Number(button.dataset.idx));
+    });
+    const warmStripButton = (e) => {
+        const button = e.target.closest('button[data-idx]');
+        if (!button || button.hasAttribute('aria-current')) return;
+        warmImage(State.filteredImages[Number(button.dataset.idx)]);
+    };
+    Elements.lightboxStrip.addEventListener('pointerover', warmStripButton);
+    Elements.lightboxStrip.addEventListener('focusin', warmStripButton);
+    Elements.lightboxContent.addEventListener('click', (e) => {
+        if (pannedWithMouse) { pannedWithMouse = false; return; }
+        if (e.target === Elements.lightboxContent && State.zoom.scale <= 1) closeLightbox();
+    });
+    window.addEventListener('popstate', () => {
+        if (ignoringPop > 0) { ignoringPop--; return; }
+        if (Elements.lightbox.classList.contains('active')) closeLightbox({ fromHistory: true });
+    });
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) return;
+        // Release decoded bitmaps beyond the open image when backgrounded (keeps mobile RAM healthy)
+        const keep = protectedCacheUrls();
+        for (const [url, entry] of [...imageCache]) {
+            if (keep.has(url)) continue;
+            if (!entry.decoded) entry.img.removeAttribute('src');
+            entry.aborted = true;
+            imageCache.delete(url);
+        }
     });
     Elements.prevImageBtn.addEventListener('click', () => navigateImage(-1));
     Elements.nextImageBtn.addEventListener('click', () => navigateImage(1));
@@ -785,6 +1159,7 @@ export function initLightbox() {
 
     Elements.lightboxContent.addEventListener('mousedown', (e) => {
         if (State.zoom.scale <= 1) return;
+        pannedWithMouse = false;
         State.zoom.isDragging = true;
         State.zoom.startX = e.clientX - State.zoom.translateX;
         State.zoom.startY = e.clientY - State.zoom.translateY;
@@ -794,6 +1169,7 @@ export function initLightbox() {
 
     window.addEventListener('mousemove', (e) => {
         if (!State.zoom.isDragging) return;
+        pannedWithMouse = true;
         State.zoom.translateX = e.clientX - State.zoom.startX;
         State.zoom.translateY = e.clientY - State.zoom.startY;
         updateTransform();

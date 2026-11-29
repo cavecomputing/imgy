@@ -500,6 +500,7 @@ async function loadStorageStats() {
         el.innerHTML = [
             { label: 'Media', value: stats.images },
             { label: 'Thumbnails', value: stats.thumbnails },
+            { label: 'Previews', value: stats.previews },
             { label: 'Trash', value: stats.trash },
             { label: 'Database', value: stats.database },
             { label: 'Total', value: stats.total, total: true }
@@ -510,7 +511,7 @@ async function loadStorageStats() {
 }
 
 async function resetThumbnails() {
-    if (!confirm('Delete every thumbnail? Imgy makes them again from your files as you browse.')) return;
+    if (!confirm('Delete every thumbnail and preview? Imgy makes them again from your files as you browse.')) return;
     const btn = document.getElementById('resetThumbnailsBtn');
     btn.disabled = true;
     try {
@@ -518,7 +519,7 @@ async function resetThumbnails() {
             const res = await api.post('/api/maintenance/reset-thumbnails');
             await loadData();
             await loadStorageStats();
-            showToast(`Deleted ${formatCount(res.thumbnails_purged || 0, 'thumbnail')}`);
+            showToast(`Deleted ${formatCount(res.thumbnails_purged || 0, 'cached image')}`);
         });
     } finally {
         btn.disabled = false;

@@ -11,7 +11,7 @@ import uuid
 import zipfile
 from pathlib import Path
 
-from flask import Blueprint, Response, abort, request
+from flask import Blueprint, Response, abort, jsonify, request
 from PIL import ExifTags, Image
 from werkzeug.datastructures import FileStorage
 from werkzeug.utils import secure_filename
@@ -22,6 +22,7 @@ from ..db import TRASH_PREFIX, clear_filename, get_db, rename_filename
 from ..media import ALLOWED_EXTENSIONS, IMAGE_FORMATS, allowed_file, is_video, normalize_active_filename, read_dimensions
 from ..thumbnails import delete_thumbnail
 from ..trash import move_to_trash
+from ..views import versioned
 from .common import active_file, active_files, json_body
 from .tags import request_tags
 
@@ -294,18 +295,20 @@ def _number(value):
 def get_exif(filename):
     """A few display-ready EXIF fields. Returns {} for videos, missing files, or unreadable EXIF."""
     filename, path = active_file(filename, must_exist=False)
-    if not path.exists() or is_video(filename):
+    if not path.exists():
         return {}
+    if is_video(filename):
+        return versioned(jsonify({}))
     try:
         with Image.open(path, formats=IMAGE_FORMATS) as img:
             # PNG's getexif() decodes the full image unless the EXIF chunk precedes the pixel data.
             if img.format == 'PNG' and 'exif' not in img.info:
-                return {}
+                return versioned(jsonify({}))
             raw = img.getexif()
             # Camera settings and the capture date live in the Exif sub-IFD, not IFD0.
             exif = {**raw, **raw.get_ifd(ExifTags.IFD.Exif)}
         if not exif:
-            return {}
+            return versioned(jsonify({}))
         tag = ExifTags.Base
         result = {}
         taken = exif.get(tag.DateTimeOriginal) or exif.get(tag.DateTime)
@@ -330,7 +333,7 @@ def get_exif(filename):
             iso = iso[0] if iso else None
         if iso is not None:
             result['iso'] = f'ISO {iso}'
-        return result
+        return versioned(jsonify(result))
     except Exception as e:
         logger.error(f'EXIF read error for {filename}: {e}')
         return {}

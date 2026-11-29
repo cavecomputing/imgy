@@ -8,7 +8,7 @@ from ..catalog import invalidate_images_cache
 from ..config import DATABASE, THUMBNAIL_FOLDER, TRASH_FOLDER, UPLOAD_FOLDER
 from ..db import FILENAME_TABLES, STANDALONE_TAG_FILENAME, TRASH_PREFIX, dissolve_small_groups, get_db
 from ..media import read_dimensions, walk_active_files
-from ..thumbnails import thumb_rel_path_for
+from ..thumbnails import PREVIEWS_DIR, preview_rel_path_for, thumb_rel_path_for
 from ..trash import key_prefix
 
 bp = Blueprint('maintenance', __name__)
@@ -40,9 +40,12 @@ def _dir_size(path, skip_hidden=True):
 
 @bp.get('/storage')
 def storage_stats():
+    thumbs_total = _dir_size(THUMBNAIL_FOLDER, skip_hidden=False)
+    previews = _dir_size(THUMBNAIL_FOLDER / PREVIEWS_DIR, skip_hidden=False)
     sizes = {
         'images': _dir_size(UPLOAD_FOLDER),
-        'thumbnails': _dir_size(THUMBNAIL_FOLDER, skip_hidden=False),
+        'thumbnails': thumbs_total - previews,
+        'previews': previews,
         'trash': _dir_size(TRASH_FOLDER, skip_hidden=False),
         'database': DATABASE.stat().st_size if DATABASE.exists() else 0,
     }
@@ -76,6 +79,7 @@ def cleanup_orphans():
     """Remove DB rows and thumbnails whose media file (active or trashed) no longer exists."""
     active_files = {rel for _path, rel, _st in walk_active_files()}
     active_thumbs = {thumb_rel_path_for(rel) for rel in active_files}
+    active_previews = {preview_rel_path_for(rel) for rel in active_files}
     trash_files = {f.name for f in TRASH_FOLDER.iterdir() if f.is_file() and not f.name.startswith('.')} if TRASH_FOLDER.exists() else set()
     trash_thumbs = {thumb_rel_path_for(str(Path('.trash') / name)) for name in trash_files}
 
@@ -109,7 +113,7 @@ def cleanup_orphans():
             if not p.is_file() or p.name.startswith('.'):
                 continue
             rel = str(p.relative_to(THUMBNAIL_FOLDER))
-            if rel not in active_thumbs and rel not in trash_thumbs:
+            if rel not in active_thumbs and rel not in trash_thumbs and rel not in active_previews:
                 p.unlink(missing_ok=True)
                 orphaned_thumbs += 1
 

@@ -6,7 +6,7 @@ from flask import Blueprint, current_app, jsonify, render_template, request, sen
 
 from .config import PASSWORD, THUMBNAIL_FOLDER, UPLOAD_FOLDER
 from .media import normalize_active_filename
-from .thumbnails import get_or_create_thumbnail
+from .thumbnails import get_or_create_preview, get_or_create_thumbnail
 
 bp = Blueprint('views', __name__)
 
@@ -56,11 +56,11 @@ def serve_image(filename):
         filename, _path = normalize_active_filename(filename, require_exists=True)
     except (ValueError, FileNotFoundError):
         return jsonify({'error': 'File not found'}), 404
-    return _versioned(send_from_directory(UPLOAD_FOLDER, filename))
+    return versioned(send_from_directory(UPLOAD_FOLDER, filename))
 
 
-def _versioned(response):
-    """Let browsers keep a file for good when its URL names a version (media_urls() adds ?v=).
+def versioned(response):
+    """Let browsers keep a response for good when its URL names a version (media_urls() adds ?v=).
 
     Private, so a caching proxy or CDN in front never keeps a copy for others (IMGY_PASSWORD).
     """
@@ -76,7 +76,7 @@ def _versioned(response):
 def _versioned_static(response):
     """The page names its CSS and JS with ?v= (_asset_urls()), so those are kept for good too."""
     if request.endpoint == 'static' and response.status_code in (200, 304):
-        return _versioned(response)
+        return versioned(response)
     return response
 
 
@@ -85,4 +85,15 @@ def serve_thumbnail(filename):
     t_rel = get_or_create_thumbnail(filename)
     if not t_rel:
         return jsonify({'error': 'Thumbnail not available'}), 404
-    return _versioned(send_from_directory(THUMBNAIL_FOLDER, t_rel, mimetype='image/jpeg'))
+    return versioned(send_from_directory(THUMBNAIL_FOLDER, t_rel, mimetype='image/jpeg'))
+
+
+@bp.get('/previews/<path:filename>')
+def serve_preview(filename):
+    result = get_or_create_preview(filename)
+    if not result:
+        return jsonify({'error': 'File not found'}), 404
+    kind, rel = result
+    if kind == 'preview':
+        return versioned(send_from_directory(THUMBNAIL_FOLDER, rel, mimetype='image/webp'))
+    return versioned(send_from_directory(UPLOAD_FOLDER, rel))

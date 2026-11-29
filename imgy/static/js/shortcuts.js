@@ -2,12 +2,12 @@
 import { State } from './state.js';
 import { Elements } from './dom.js';
 import { startInlineRename } from './rename.js';
-import { clearCardFocus, deleteSelectedOrFocusedImage, getFocusedCard, getFocusedFilteredIndex, getFocusedImage, navigateGrid } from './navigation.js';
+import { clearCardFocus, deleteSelectedOrFocusedImage, focusGalleryEdge, getFocusedCard, getFocusedFilteredIndex, getFocusedImage, navigateGrid } from './navigation.js';
 import { bulkToggleFavorites, clearSelection, toggleImageSelection, toggleSelectionMode } from './selection.js';
 import { deleteImage, toggleFavorite, updateLocalState } from './actions.js';
 import { closeGalleryTagFlyup, closeLightboxTagFlyup, isGalleryTagFlyupOpen, isLightboxTagFlyupOpen, openBulkTagFlyup, openGalleryTagFlyup } from './flyup.js';
 import { removeLastFilter } from './filters.js';
-import { closeLightbox, navigateImage, openLightbox, resetZoom } from './lightbox.js';
+import { closeLightbox, jumpToImage, navigateImage, openLightbox, resetZoom, toggleLightboxVideo, zoomActualPixels, zoomBy } from './lightbox.js';
 import { closeShortcutsModal, toggleShortcutsModal } from './settings.js';
 
 // h j k l act as the arrow keys
@@ -66,11 +66,17 @@ export function initShortcuts() {
         if (inLightbox) {
             if (arrow === 'ArrowLeft') { navigateImage(-1); return; }
             if (arrow === 'ArrowRight') { navigateImage(1); return; }
+            if (e.key === 'Home') { e.preventDefault(); jumpToImage(0); return; }
+            if (e.key === 'End') { e.preventDefault(); jumpToImage(State.filteredImages.length - 1); return; }
+            if (e.key === ' ') { if (toggleLightboxVideo()) { e.preventDefault(); return; } }
             if (e.key === 'f') { e.preventDefault(); Elements.lightboxFavoriteBtn?.click(); return; }
             if (e.key === 't') { e.preventDefault(); Elements.lightboxTagBtn?.click(); return; }
             if (e.key === 'd' || e.key === 'Delete') { e.preventDefault(); deleteImage(State.currentImageIndex); return; }
             if (e.key === 'r') { e.preventDefault(); Elements.lightboxHeaderFilename.click(); return; }
             if (e.key === '0') { e.preventDefault(); resetZoom(); return; }
+            if (e.key === '1') { e.preventDefault(); zoomActualPixels(); return; }
+            if (e.key === '+' || e.key === '=') { e.preventDefault(); zoomBy(1.35); return; }
+            if (e.key === '-') { e.preventDefault(); zoomBy(1 / 1.35); return; }
             if (e.key === '/') { e.preventDefault(); Elements.lightboxTagBtn?.click(); return; }
         } else {
             // Gallery keyboard navigation
@@ -80,6 +86,8 @@ export function initShortcuts() {
                 navigateGrid(dir);
                 return;
             }
+            if (e.key === 'Home') { e.preventDefault(); focusGalleryEdge('first'); return; }
+            if (e.key === 'End') { e.preventDefault(); focusGalleryEdge('last'); return; }
             if (e.key === 'Enter' && State.cardFocusActive) {
                 e.preventDefault();
                 const fi = getFocusedFilteredIndex();

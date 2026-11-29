@@ -3,6 +3,7 @@ import { State } from './state.js';
 import { Elements } from './dom.js';
 import { CONFIG } from './config.js';
 import { deleteImage } from './actions.js';
+import { ensureRendered, scrollToIndex } from './grid.js';
 
 let scrolledAt = 0; // when focusCard last started scrolling a card into view
 
@@ -294,6 +295,10 @@ export function navigateGrid(direction) {
         }
     }
 
+    if (direction === 'down' && State.focusedCardIndex >= 0 && State.filteredImages.length) {
+        ensureRendered(Math.min(State.focusedCardIndex + 24, State.filteredImages.length - 1));
+    }
+
     const target = findAdjacentBlock(group || currentCard, currentCard, direction);
     if (!target) return;
     if (target.classList.contains('image-group')) {
@@ -302,6 +307,15 @@ export function navigateGrid(direction) {
         return;
     }
     focusCard(target);
+}
+
+/** Jump keyboard focus to the first or last file in the filtered gallery. */
+export function focusGalleryEdge(edge) {
+    const len = State.filteredImages.length;
+    if (!len) return;
+    const target = edge === 'last' ? len - 1 : 0;
+    scrollToIndex(target);
+    focusIndex(target, { scroll: false });
 }
 
 export function deleteSelectedOrFocusedImage() {

@@ -10,7 +10,7 @@ import { clearCardFocus, restoreCardFocus } from './navigation.js';
 import { toggleImageSelection, toggleSelectionMode } from './selection.js';
 import { deleteImage, toggleFavorite, updateLocalState } from './actions.js';
 import { openGalleryTagFlyup } from './flyup.js';
-import { openLightbox, pickReplacement } from './lightbox.js';
+import { openLightbox, pickReplacement, warmImage } from './lightbox.js';
 import { toggleShortcutsModal } from './settings.js';
 import { llmQueueUpdateUI } from './llm.js';
 
@@ -343,6 +343,30 @@ function renderNextBatch() {
     gridEndObserver.observe(Elements.gridEnd);
 }
 
+/** Render batches until `index` has a layout block, then return that block (or null). */
+export function ensureRendered(index) {
+    const files = State.filteredImages;
+    if (index < 0 || index >= files.length) return null;
+    while (renderedCount <= index && renderedCount < files.length) renderNextBatch();
+    return blocks.find(block => block.first <= index && index < block.first + block.files.length) || null;
+}
+
+/** Ensure `index` is rendered, scroll its card into view if off-screen, and mount it in the DOM now. */
+export function scrollToIndex(index) {
+    const block = ensureRendered(index);
+    if (!block) return null;
+    const gridDocTop = Elements.imageGrid.getBoundingClientRect().top + window.scrollY;
+    const blockTop = gridDocTop + block.top;
+    const blockBottom = blockTop + block.height;
+    const inView = blockTop >= window.scrollY + 80 && blockBottom <= window.scrollY + window.innerHeight - 24;
+    if (!inView) {
+        const offset = Math.max(80, (window.innerHeight - block.height) / 2);
+        window.scrollTo(0, Math.max(0, Math.round(blockTop - offset)));
+    }
+    updateWindow();
+    return block;
+}
+
 /**
  * Bring the blocks up to date without rebuilding them, when the files shown are the same as
  * `previous` or the same minus some top-level cards (a trashed file, a tag edit that moves a file
@@ -488,6 +512,13 @@ export function initGrid() {
     });
     // A finger held on the menu would open the browser's own menu for the picture or the link
     Elements.cardMenu.addEventListener('contextmenu', (e) => e.preventDefault());
+
+    // Pre-warm a card's lightbox image while the pointer is pressing down (~80-150 ms head start)
+    Elements.imageGrid.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 || State.selectionMode || e.target.closest('button, a, input')) return;
+        const card = e.target.closest('.image-card');
+        if (card) warmImage(State.imagesByFilename.get(card.dataset.filename));
+    });
 
     // A card's buttons show for keyboard focus on one of them. This class does what
     // :has(.card-action-btn:focus-visible) did, which slowed every redraw down.

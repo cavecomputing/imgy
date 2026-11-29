@@ -455,13 +455,13 @@ export function updateLightboxContent() {
         const video = document.createElement('video');
         video.className = 'lightbox-video';
         video.controls = true;
-        video.autoplay = true;
+        video.preload = 'metadata';
         video.src = fullUrl;
         video.poster = img.thumbnail_url;
         fitToFile(video, img); // else it opens at the poster's size and grows once the video's own size is known
         video.onerror = () => showToast('This video format may not be supported by your browser');
-        // Once it has a first frame, warm the next file as images do
-        video.addEventListener('loadeddata', () => { if (version === shownVersion) scheduleSettledWork(version); }, { once: true });
+        // Once its metadata is ready, warm the next file as images do
+        video.addEventListener('loadedmetadata', () => { if (version === shownVersion) scheduleSettledWork(version); }, { once: true });
         Elements.lightboxContent.insertBefore(video, Elements.prevImageBtn);
     } else {
         Elements.resetZoomBtn.style.display = '';

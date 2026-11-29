@@ -93,6 +93,7 @@ def image_thumbnail(source_path, dest, size=THUMBNAIL_SIZE):
             img = img.convert('I').point(lambda v: v / 256).convert('L')
         elif img.mode == 'CMYK':
             img = img.convert('RGB')
+            icc = None  # it describes the CMYK inks, not the RGB picture this now is
         img.thumbnail(size, Image.Resampling.LANCZOS)
         if img.mode not in ('RGB', 'L'):
             img = img.convert('RGB')
@@ -122,6 +123,7 @@ def image_preview(source_path, dest, size=PREVIEW_SIZE):
             img = img.convert('I').point(lambda v: v / 256).convert('L').convert('RGB')
         elif img.mode == 'CMYK':
             img = img.convert('RGB')
+            icc = None  # as in image_thumbnail()
         elif img.mode in ('RGBA', 'LA') or (img.mode == 'P' and 'transparency' in img.info):
             img = img.convert('RGBA')
         elif img.mode != 'RGB':

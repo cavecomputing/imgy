@@ -1,5 +1,4 @@
 """Listing, renaming, reordering, trashing, uploading, replacing, and exporting media files."""
-import io
 import json
 import logging
 import math
@@ -190,9 +189,10 @@ def upload():
     files = request.files.getlist('images')
     if not files and request.mimetype != 'multipart/form-data' and request.content_length:
         # The body is the file itself, as an iOS Shortcut sends it with Request Body set to File.
-        # It comes without a name, so the content type picks the extension.
+        # It comes without a name, so the content type picks the extension. Streamed to disk, as
+        # a video can be several GB.
         extension = mimetypes.guess_extension(request.mimetype) or ''
-        files = [FileStorage(io.BytesIO(request.get_data()), filename=f'upload_{uuid.uuid4().hex[:8]}{extension}')]
+        files = [FileStorage(request.stream, filename=f'upload_{uuid.uuid4().hex[:8]}{extension}')]
     if not files:
         abort(400, 'No files uploaded')
     # A tag prompt left empty (the Shortcut's ?tags=) sends a blank value, which means no tag.

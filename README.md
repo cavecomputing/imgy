@@ -227,7 +227,7 @@ Behind a reverse proxy, pass the browser's Host header through unchanged, includ
 list that name if you set `ALLOWED_HOSTS`. Caddy and Traefik do this by default; for nginx add
 `proxy_set_header Host $http_host;`. A proxy that replaces the Host header hides the name from the
 app, so the DNS rebinding check can't work, and over plain HTTP every change is refused as
-cross-site. Uploads are limited to 500 MB per request.
+cross-site.
 
 ## Contributing
 

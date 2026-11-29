@@ -7,7 +7,7 @@ from flask import Flask, abort, request
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from . import api, auth, views
-from .config import ALLOWED_HOSTS, MAX_UPLOAD_BYTES, PASSWORD, THUMBNAIL_FOLDER, TRASH_FOLDER, UPLOAD_FOLDER
+from .config import ALLOWED_HOSTS, PASSWORD, THUMBNAIL_FOLDER, TRASH_FOLDER, UPLOAD_FOLDER
 from .db import init_db
 
 
@@ -19,7 +19,6 @@ def create_app():
     # Firefox installs a downloaded extension only when it is served as this type.
     mimetypes.add_type('application/x-xpinstall', '.xpi')
     app = Flask(__name__)
-    app.config['MAX_CONTENT_LENGTH'] = MAX_UPLOAD_BYTES
     # With ALLOWED_HOSTS set, answer 400 to other Host headers, so a web page can't point its own
     # hostname at this machine (DNS rebinding) and read the library and the API key as same-origin.
     if '*' not in ALLOWED_HOSTS:

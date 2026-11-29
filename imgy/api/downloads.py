@@ -18,7 +18,7 @@ from flask import Blueprint, abort
 from werkzeug.utils import secure_filename
 
 from ..catalog import invalidate_images_cache
-from ..config import DOWNLOAD_FOLDER, MAX_UPLOAD_BYTES
+from ..config import DOWNLOAD_FOLDER
 from ..db import get_db
 from ..media import allowed_file
 from .common import json_body
@@ -119,7 +119,7 @@ def _download(download_id, url, tags):
         'noplaylist': True,
         'playlist_items': '1',  # a playlist or a post with several videos gives its first one
         # The best quality the site has (yt-dlp's default choice), joined into MP4 so the file keeps
-        # a type Imgy lists. No size cap: a long 4K video can pass the 500 MB upload limit.
+        # a type Imgy lists. No size cap, as for uploads.
         'merge_output_format': 'mp4',
         'match_filter': yt_dlp.utils.match_filter_func('!is_live'),
         'updatetime': False,  # the file's date is when it was added, as for an upload
@@ -208,8 +208,6 @@ def _download_image(ydl, url, workdir, update, direct_only=False):
         with open(path, 'wb') as f:
             while chunk := response.read(1024 * 1024):
                 size += len(chunk)
-                if size > MAX_UPLOAD_BYTES:
-                    raise yt_dlp.utils.DownloadError('The image is over 500 MB')
                 f.write(chunk)
                 now = time.monotonic()
                 if now - last_update >= 0.5:

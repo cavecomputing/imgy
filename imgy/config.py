@@ -18,7 +18,6 @@ ALLOWED_HOSTS = [h.strip().lower() for h in (os.getenv('ALLOWED_HOSTS') or '*').
 # The password that signs a device in. Unset or empty means no login, as before.
 PASSWORD = os.getenv('IMGY_PASSWORD', '')
 
-MAX_UPLOAD_BYTES = 500 * 1024 * 1024
 MAX_BULK_FILES = 500
 MAX_BULK_TAGS = 50
 MAX_GROUP_SIZE = 100

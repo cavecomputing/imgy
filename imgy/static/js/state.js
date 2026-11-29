@@ -37,6 +37,7 @@ export const State = {
 
     // Grouping
     filenameToGroup: {},
+    groupSizes: {},
 
     zoom: { scale: 1, translateX: 0, translateY: 0, isDragging: false, startX: 0, startY: 0 },
     dimensions: { imgWidth: 0, imgHeight: 0, contWidth: 0, contHeight: 0 },

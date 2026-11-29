@@ -60,7 +60,9 @@ export async function loadData(ready, { onlyIfChanged = false } = {}) {
         const indexBefore = State.currentImageIndex;
         setTrashCount(imagesResp.trash_count);
         State.filenameToGroup = {};
+        State.groupSizes = {};
         for (const [gid, members] of Object.entries(groups)) {
+            State.groupSizes[gid] = members.length;
             for (const fn of members) State.filenameToGroup[fn] = gid;
         }
         State.images = images;
@@ -142,15 +144,18 @@ export function applyFilters() {
     const inLightbox = Elements.lightbox.classList.contains('active');
     const pinnedFilename = inLightbox ? State.filteredImages[State.currentImageIndex]?.filename : null;
 
+    const activeTags = [...State.activeTags];
+    const excludeTags = [...State.excludeTags];
+    const nameTerms = [...State.nameTerms];
     const filtered = State.images.filter(img => {
         // Keep the pinned lightbox image in the list even if it no longer matches filters
         if (pinnedFilename && img.filename === pinnedFilename) return true;
-        const matchesUntagged = !State.showUntaggedOnly || (!img.tags || img.tags.length === 0);
-        const matchesFavorites = !State.showFavoritesOnly || img.is_favorite;
-        const matchesTags = State.activeTags.size === 0 || Array.from(State.activeTags).every(t => img.tags?.includes(t));
-        const matchesExclude = State.excludeTags.size === 0 || !Array.from(State.excludeTags).some(t => img.tags?.includes(t));
-        const matchesName = State.nameTerms.size === 0 || Array.from(State.nameTerms).every(t => nameContains(img.filename, t));
-        return matchesUntagged && matchesFavorites && matchesTags && matchesExclude && matchesName;
+        if (State.showUntaggedOnly && img.tags?.length) return false;
+        if (State.showFavoritesOnly && !img.is_favorite) return false;
+        if (activeTags.length && !activeTags.every(t => img.tags?.includes(t))) return false;
+        if (excludeTags.length && excludeTags.some(t => img.tags?.includes(t))) return false;
+        if (nameTerms.length && !nameTerms.every(t => nameContains(img.filename, t))) return false;
+        return true;
     });
     const previous = State.filteredImages;
     State.filteredImages = sortForDisplay(filtered);

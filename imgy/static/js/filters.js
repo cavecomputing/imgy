@@ -273,7 +273,6 @@ function renderSuggestions() {
     const { lastToken, term, isGlobalDelete, isExcludeMode, isCreateMode } = parseLastToken(rawTerm);
 
     const isOrphaned = t => !(State.tagCounts[t] > 0);
-    const orphanedTags = State.allTags.filter(isOrphaned);
     list.innerHTML = '';
 
     // '?' auto-tags files, which the filter can't do
@@ -301,17 +300,20 @@ function renderSuggestions() {
 
     // '--' deletes every tag that no file uses
     if (rawTerm.trim() === '--') {
+        const orphanedTags = State.allTags.filter(isOrphaned);
         appendSuggestionHeader(list, modeInfo);
         if (!orphanedTags.length) {
             list.appendChild(noteRow('<span>No unused tags. Every tag is on at least one file.</span>'));
         } else {
             list.appendChild(noteRow(`<span>Enter deletes ${formatCount(orphanedTags.length, 'unused tag')} from the database.</span>`, true));
+            const frag = document.createDocumentFragment();
             for (const t of orphanedTags) {
                 const item = document.createElement('div');
                 item.className = 'suggestion-item delete-mode';
                 item.innerHTML = `<span class="suggestion-label">${esc(t)}</span><span class="tag-count-badge orphaned">0</span>`;
-                list.appendChild(item);
+                frag.appendChild(item);
             }
+            list.appendChild(frag);
         }
         State.suggestionMatches = [];
         showSuggestions();
@@ -348,6 +350,7 @@ function renderSuggestions() {
         return;
     }
 
+    const orphanedTags = State.allTags.filter(isOrphaned);
     let candidates = State.allTags.filter(t => (!term || t.toLowerCase().includes(term)) && !State.activeTags.has(t) && !State.excludeTags.has(t));
     if (State.showOrphanedOnly) candidates = candidates.filter(isOrphaned);
     const { ordered, dividerAt } = orderCandidates(candidates, term);
@@ -380,15 +383,17 @@ function renderSuggestions() {
     }
 
     const modeClass = isGlobalDelete ? ' delete-mode' : isExcludeMode ? ' exclude-mode' : '';
+    const frag = document.createDocumentFragment();
     ordered.forEach((t, idx) => {
         if (idx === dividerAt) {
             const divider = document.createElement('div');
             divider.className = 'suggestion-divider';
-            list.appendChild(divider);
+            frag.appendChild(divider);
         }
         const item = document.createElement('div');
         item.className = `suggestion-item${modeClass}`;
         item.setAttribute('role', 'option');
+        item.dataset.tag = t;
         const count = State.tagCounts[t] || 0;
         item.innerHTML = `
             <span class="suggestion-label">${highlightMatch(t, term)}</span>
@@ -398,13 +403,9 @@ function renderSuggestions() {
             </span>
             <span class="tag-count-badge${count === 0 ? ' orphaned' : ''}" title="${formatCount(count, 'file')}">${count}</span>
         `;
-        item.addEventListener('click', (e) => {
-            if (!e.target.closest('.suggestion-tools')) chooseSuggestion(t);
-        });
-        item.querySelector('.suggestion-rename').addEventListener('click', () => renameTagGlobally(t));
-        item.querySelector('.suggestion-delete').addEventListener('click', () => deleteTagGlobally(t));
-        list.appendChild(item);
+        frag.appendChild(item);
     });
+    list.appendChild(frag);
 
     if (canCreate) {
         const createItem = document.createElement('div');
@@ -498,6 +499,7 @@ async function applyFilterExpression() {
             for (const tag of orphaned) {
                 await api.delete(`/api/tags/remove-all?tag=${encodeURIComponent(tag)}`);
                 State.activeTags.delete(tag);
+                State.excludeTags.delete(tag);
             }
             resetTagSearch({ render: false });
             await loadData();
@@ -513,10 +515,12 @@ async function applyFilterExpression() {
         if (fTokens.includes('=')) { showToast('"=" only works in the bulk tag editor'); resetTagSearch(); return; }
         if (fTokens.includes('++')) { showToast('"++" only works in the bulk tag editor'); resetTagSearch(); return; }
         const { toDelete, toFilter, toExclude, toRename, toCreate } = parseFilterExpressionTokens(fTokens);
+        let deleted = false;
         if (toDelete.length > 0) {
             State.confirmInProgress = true;
             const confirmed = confirm(`Remove ${toDelete.map(t => `"${t}"`).join(', ')} from every file? This cannot be undone.`);
             if (confirmed) {
+                deleted = true;
                 State.confirmInProgress = false;
                 for (const tag of toDelete) {
                     await api.delete(`/api/tags/remove-all?tag=${encodeURIComponent(tag)}`);
@@ -538,7 +542,7 @@ async function applyFilterExpression() {
         for (const tag of toExclude) toggleExcludeTag(tag);
         for (const tag of toFilter) toggleTagFilter(tag);
         resetTagSearch({ render: false });
-        if (toDelete.length > 0 || toRename.length > 0 || toCreate.length > 0) await loadData();
+        if (deleted || toRename.length > 0 || toCreate.length > 0) await loadData();
         resetTagSearch({ focus: true, render: true });
         return;
     }
@@ -690,6 +694,14 @@ export function initFilters() {
         suggestDebounceTimer = setTimeout(renderSuggestions, CONFIG.SUGGEST_DEBOUNCE_MS);
     });
     Elements.tagSearch.addEventListener('focus', renderSuggestions);
+    Elements.tagSuggestionList.addEventListener('click', (e) => {
+        const item = e.target.closest('.suggestion-item[data-tag]');
+        if (!item) return;
+        const tag = item.dataset.tag;
+        if (e.target.closest('.suggestion-rename')) renameTagGlobally(tag);
+        else if (e.target.closest('.suggestion-delete')) deleteTagGlobally(tag);
+        else if (!e.target.closest('.suggestion-tools')) chooseSuggestion(tag);
+    });
     // Keep clicks inside the suggestions from blurring the search input
     Elements.tagSuggestions.addEventListener('mousedown', (e) => e.preventDefault());
     let suggestionsPressedAt = 0;

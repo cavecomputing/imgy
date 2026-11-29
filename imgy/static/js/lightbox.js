@@ -336,17 +336,17 @@ function formatLongDate(seconds) {
 
 function groupSize(filename) {
     const gid = State.filenameToGroup[filename];
-    if (!gid) return 0;
-    return State.images.filter(i => State.filenameToGroup[i.filename] === gid).length;
+    return gid ? (State.groupSizes[gid] || 0) : 0;
 }
 
 export function renderLightboxMeta(img) {
+    const gSize = groupSize(img.filename);
     const rows = [
         ['Type', esc(describeType(img.filename))],
         ['Size', esc(formatFileSize(img.size) || '—')],
         ['Dimensions', img.width && img.height ? `${img.width} × ${img.height}` : '—'],
         ['Added', esc(img.modified ? formatLongDate(img.modified) : '—')],
-        ['Group', groupSize(img.filename) > 1 ? esc(formatCount(groupSize(img.filename), 'file')) : '—'],
+        ['Group', gSize > 1 ? esc(formatCount(gSize, 'file')) : '—'],
         ['Path', `<code>${esc(img.filename)}</code>`]
     ];
     Elements.lightboxMeta.innerHTML = rows.map(([label, value]) => `<tr><td>${label}</td><td>${value}</td></tr>`).join('');

@@ -159,6 +159,11 @@ export async function deleteImage(idx) {
         await api.delete(`/api/images/${encodeURIComponent(img.filename)}`);
         setTrashCount(State.trashCount + 1);
         State.imagesByFilename.delete(img.filename);
+        const gid = State.filenameToGroup[img.filename];
+        if (gid) {
+            delete State.filenameToGroup[img.filename];
+            if (State.groupSizes[gid]) State.groupSizes[gid]--;
+        }
         (img.tags || []).forEach(t => { decrementTagCount(t); });
         State.images = State.images.filter(i => i.filename !== img.filename);
         State.keepFocusPosition = true; // keyboard focus moves on to the next card

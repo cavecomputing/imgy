@@ -1,8 +1,8 @@
 """Media file rules: supported types, safe path resolution, and dimension probing."""
 import functools
+import json
 import logging
 import os
-import stat
 import subprocess
 from pathlib import Path
 
@@ -101,36 +101,53 @@ def _is_media_path(rel_path):
 def walk_active_files():
     """Yield (path, relative path, stat result) for every media file, skipping hidden directories and symlinks.
 
-    One lstat per file does for the symlink check, the regular-file check and the size, and plain
-    strings stand in for Path objects until a file is known to count: the listing walks every
-    file on each rebuild.
+    Uses os.scandir() directly so directory entry types avoid extra syscalls on non-media files
+    and symlinks, and plain strings stand in for Path objects on each listing rebuild.
     """
-    for root, dirs, files in os.walk(UPLOAD_FOLDER):
-        dirs[:] = [d for d in dirs if not d.startswith('.')]
-        folder = os.path.relpath(root, UPLOAD_FOLDER)
-        for name in files:
-            rel_path = name if folder == '.' else os.path.join(folder, name)
-            if not allowed_file(name) or rel_path.startswith(TRASH_PREFIX):
-                continue
-            path = os.path.join(root, name)
-            try:
-                st = os.lstat(path)
-            except OSError:
-                continue
-            if stat.S_ISREG(st.st_mode):
-                yield path, rel_path, st
+    stack = [(str(UPLOAD_FOLDER), '')]
+    while stack:
+        root, folder = stack.pop()
+        try:
+            with os.scandir(root) as entries:
+                for entry in entries:
+                    name = entry.name
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            if not name.startswith('.'):
+                                stack.append((entry.path, os.path.join(folder, name) if folder else name))
+                            continue
+                        if not entry.is_file(follow_symlinks=False):
+                            continue
+                    except OSError:
+                        continue
+                    rel_path = os.path.join(folder, name) if folder else name
+                    if not allowed_file(name) or rel_path.startswith(TRASH_PREFIX):
+                        continue
+                    try:
+                        yield entry.path, rel_path, entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+        except OSError:
+            continue
 
 
 def video_dimensions(path):
-    """Width and height of a video's first stream via ffprobe, or (None, None)."""
+    """Display width and height of a video's first stream via ffprobe (rotation applied), or (None, None)."""
     try:
         result = subprocess.run(
             ['ffprobe', '-v', 'error', '-select_streams', 'v:0',
-             '-show_entries', 'stream=width,height', '-of', 'csv=p=0:s=x', str(path)],
+             '-show_entries', 'stream=width,height:stream_tags=rotate:stream_side_data=rotation',
+             '-of', 'json', str(path)],
             capture_output=True, text=True, timeout=10,
         )
-        w, h = result.stdout.strip().split('x')
-        return int(w), int(h)
+        stream = json.loads(result.stdout)['streams'][0]
+        w, h = int(stream['width']), int(stream['height'])
+        rotation = stream.get('tags', {}).get('rotate')
+        if rotation is None:
+            rotation = next((sd.get('rotation') for sd in stream.get('side_data_list', []) if 'rotation' in sd), 0)
+        if abs(int(round(float(rotation)))) % 180 == 90:
+            w, h = h, w
+        return w, h
     except Exception:
         return None, None
 

@@ -91,7 +91,7 @@ def image_thumbnail(source_path, dest, size=THUMBNAIL_SIZE):
 
 
 def _video_frame(source_path, dest):
-    """Grab a frame 2% into the video (or at 1s if the duration is unknown)."""
+    """Grab a frame 2% into the video (or at 1s / 0s if the duration is unknown or very short)."""
     seek = '1'
     try:
         probe = subprocess.run(
@@ -102,11 +102,16 @@ def _video_frame(source_path, dest):
         seek = str(float(probe.stdout.strip()) * 0.02)
     except Exception:
         pass
-    subprocess.run(
-        ['ffmpeg', '-y', '-ss', seek, '-i', str(source_path), '-vframes', '1',
-         '-vf', f'scale={THUMBNAIL_SIZE[0]}:-1', str(dest)],
-        capture_output=True, timeout=30, check=True,
-    )
+    scale = f'scale={THUMBNAIL_SIZE[0]}:{THUMBNAIL_SIZE[1]}:force_original_aspect_ratio=decrease'
+    for pos in (seek, '0') if seek != '0' else ('0',):
+        result = subprocess.run(
+            ['ffmpeg', '-y', '-ss', pos, '-i', str(source_path), '-vframes', '1',
+             '-vf', scale, str(dest)],
+            capture_output=True, timeout=30,
+        )
+        if result.returncode == 0 and dest.exists() and dest.stat().st_size > 0:
+            return
+    raise RuntimeError('ffmpeg failed to extract a video thumbnail')
 
 
 def delete_thumbnail(rel_path):

@@ -4,16 +4,16 @@
     --fg: #ebdbb2;
     --muted: #a89984;
     --accent: #b8bb26;
-    --error: #fe8019;
+    --error: #fb6b58;
     color-scheme: dark;
 }
 [data-theme="light"] {
-    --bg: #f9f5d7;
+    --bg: #f9f5ea;
     --field: #ebdbb2;
-    --fg: #3c3836;
+    --fg: #282828;
     --muted: #665c54;
-    --accent: #79740e;
-    --error: #af3a03;
+    --accent: #5f6113;
+    --error: #a62a1e;
     color-scheme: light;
 }
 * { box-sizing: border-box; }

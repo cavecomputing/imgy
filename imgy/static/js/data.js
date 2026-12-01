@@ -38,7 +38,8 @@ export async function loadData(ready, { onlyIfChanged = false } = {}) {
 
     const timeoutId = setTimeout(() => controller.abort(), CONFIG.LOAD_DATA_TIMEOUT_MS);
 
-    showLoading();
+    // A check nobody asked for (the window coming back to the front) shows no notice
+    if (!onlyIfChanged) showLoading();
     try {
         const [imagesTagged, tagsTagged] = await Promise.all([
             api.getTagged('/api/images', { signal: controller.signal }),

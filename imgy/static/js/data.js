@@ -54,7 +54,9 @@ export async function loadData(ready, { onlyIfChanged = false } = {}) {
         if (onlyIfChanged && unchanged) return;
         const imagesResp = imagesTagged.data;
         const tags = tagsTagged.data;
-        const { images, groups } = imagesResp;
+        const { groups } = imagesResp;
+        // A file loaded again keeps its object, updated, so the grid can tell its card is still there
+        const images = imagesResp.images.map(img => Object.assign(State.imagesByFilename.get(img.filename) ?? img, img));
         const lightboxOpen = Elements.lightbox.classList.contains('active');
         const shownBefore = lightboxOpen && getCurrentLightboxImage()?.filename;
         const indexBefore = State.currentImageIndex;
@@ -72,9 +74,6 @@ export async function loadData(ready, { onlyIfChanged = false } = {}) {
         images.forEach(img => img.tags?.forEach(t => {
             incrementTagCount(t);
         }));
-        // The tag editor holds the file's old object, which the new list has replaced
-        const editing = State.currentQuickTagImage;
-        if (editing && !State.bulkTagFlyupMode) State.currentQuickTagImage = State.imagesByFilename.get(editing.filename) ?? editing;
         applyFilters();
         // The viewer's file may be gone, or have moved to another place in the list
         if (lightboxOpen && (getCurrentLightboxImage()?.filename !== shownBefore || State.currentImageIndex !== indexBefore)) updateLightboxContent();

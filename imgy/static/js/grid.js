@@ -126,9 +126,22 @@ function placeElement({ el, col, top }) {
 /** Draw the blocks whose height is not known yet and measure them, all sizes read before any is stored. */
 function measureBlocks(fresh) {
     if (!fresh.length) return;
-    Elements.imageGrid.append(...fresh.map(block => block.el ?? createBlock(block)));
+    fresh.forEach(block => block.el ?? createBlock(block));
+    orderElements();
     const sizes = fresh.map(block => outerHeight(block.el));
     fresh.forEach((block, i) => heights.set(blockKey(block), sizes[i]));
+}
+
+/** Put the blocks' elements into the page in display order, moving only those out of place. */
+function orderElements() {
+    let previous = null;
+    for (const { el } of blocks) {
+        if (!el) continue;
+        if (el !== (previous ? previous.nextElementSibling : Elements.imageGrid.firstElementChild)) {
+            previous ? previous.after(el) : Elements.imageGrid.prepend(el);
+        }
+        previous = el;
+    }
 }
 
 /**
@@ -316,26 +329,35 @@ const gridEndObserver = new IntersectionObserver(
 );
 
 /**
- * Draw the next BATCH of State.filteredImages at the end of the grid. A group is always drawn
- * whole, so a batch that would end inside one takes the rest of it along.
+ * New blocks for State.filteredImages from `start` to `end`, and the index after them: a group is
+ * always taken whole, so `end` moves past one it would cut.
  */
-function renderNextBatch() {
+function blocksFor(start, end) {
     const files = State.filteredImages;
-    if (renderedCount >= files.length) return;
     const groupOf = (i) => State.filenameToGroup[files[i].filename];
-    let end = Math.min(renderedCount + BATCH, files.length);
+    end = Math.min(end, files.length);
     while (end < files.length && groupOf(end) && groupOf(end) === groupOf(end - 1)) end++;
 
     // applyFilters keeps each group's visible members next to each other, so a run of
     // two or more cards from the same group becomes one group block
     const added = [];
-    for (let i = renderedCount; i < end;) {
+    for (let i = start; i < end;) {
         const gid = groupOf(i);
         let next = i + 1;
         while (gid && next < end && groupOf(next) === gid) next++;
         added.push({ files: files.slice(i, next), first: i, height: 0, col: 0, top: 0, el: null });
         i = next;
     }
+    return [added, end];
+}
+
+/**
+ * Draw the next BATCH of State.filteredImages at the end of the grid. A group is always drawn
+ * whole, so a batch that would end inside one takes the rest of it along.
+ */
+function renderNextBatch() {
+    if (renderedCount >= State.filteredImages.length) return;
+    const [added, end] = blocksFor(renderedCount, renderedCount + BATCH);
     renderedCount = end;
     blocks.push(...added);
     measureBlocks(added.filter(block => !heights.has(blockKey(block))));
@@ -372,32 +394,53 @@ export function scrollToIndex(index) {
 }
 
 /**
- * Bring the blocks up to date without rebuilding them, when the files shown are the same as
- * `previous` or the same minus some top-level cards (a trashed file, a tag edit that moves a file
- * out of the filter). Only a card's tags can have changed then. Returns false when the grid needs
- * a rebuild: files were added or moved, or a removed card sits in a group.
+ * Bring the blocks up to date without rebuilding them: a block holding the same files as before
+ * (loadData() keeps each file's object) keeps its element, so its picture stays on screen, and only
+ * new blocks are drawn. Kept cards get the favorite and picture (Replace) they have now. Returns
+ * false when no file drawn before is still shown, and the grid is drawn from scratch.
  */
-function updateInPlace(previous) {
-    const next = State.filteredImages;
-    if (!next.length || !previous.length || !blocks.length) return false;
-    const shown = new Set(next);
-    const kept = blocks.filter(block => block.files.length > 1 || shown.has(block.files[0]));
-    let i = 0;
-    for (const block of kept) {
-        for (const img of block.files) if (img !== next[i++]) return false;
-    }
+function updateInPlace() {
+    const files = State.filteredImages;
+    const drawn = new Set(blocks.flatMap(block => block.files));
+    // Files can come in ahead of those drawn, but measuring every block up to a file far down would be slow
+    const end = Math.min(files.findLastIndex(img => drawn.has(img)) + 1, renderedCount + BATCH);
+    if (!end) return false;
 
-    const keptSet = new Set(kept);
-    blocks.forEach(block => { if (!keptSet.has(block)) block.el?.remove(); });
-    blocks = kept;
-    renderedCount = i;
+    const byFirstFile = new Map(blocks.map(block => [block.files[0], block]));
+    const kept = new Set();
+    const [next, nextEnd] = blocksFor(0, end);
+    const before = blocks;
+    blocks = next.map(block => {
+        const old = byFirstFile.get(block.files[0]);
+        if (!old || old.files.length !== block.files.length || old.files.some((img, i) => img !== block.files[i])) return block;
+        kept.add(old);
+        return old;
+    });
+    before.forEach(block => { if (!kept.has(block)) block.el?.remove(); });
+    renderedCount = nextEnd;
     renumberCards();
+    for (const block of blocks) {
+        if (!block.el) continue;
+        cardsOf(block.el).forEach((card, i) => {
+            const img = block.files[i];
+            card.classList.toggle('is-fav', !!img.is_favorite);
+            card.querySelector('.star-btn').setAttribute('aria-pressed', img.is_favorite ? 'true' : 'false');
+            const thumb = card.querySelector('.card-media img');
+            if (thumb.getAttribute('src') === img.thumbnail_url) return;
+            thumb.src = img.thumbnail_url;
+            if (img.width && img.height) Object.assign(thumb, { width: img.width, height: img.height });
+        });
+    }
+    const added = blocks.filter(block => !kept.has(block));
+    measureBlocks(added.filter(block => !heights.has(blockKey(block))));
+    added.forEach(block => { block.height = heights.get(blockKey(block)); });
+    orderElements();
     layoutBlocks();
     updateWindow();
     return true;
 }
 
-/** Draw State.filteredImages. `previous` is what the grid was drawn from, so a small change can skip the rebuild. */
+/** Draw State.filteredImages. `previous` is what the grid was drawn from, to find the focused card in. */
 export function renderImageGrid(previous = []) {
     // The redraw has to reach down to where the page is scrolled, or the scroll would be clamped
     const reach = window.scrollY + window.innerHeight + PRELOAD_PX;
@@ -409,7 +452,7 @@ export function renderImageGrid(previous = []) {
     State.focusedCardIndex = -1;
     renderLibraryCount();
     const grid = Elements.imageGrid;
-    if (!updateInPlace(previous)) {
+    if (!updateInPlace()) {
         // Keep the page as tall as it was while the blocks come back, so the scroll position, which
         // decides which blocks go into the page, stays where it is
         grid.style.minHeight = grid.style.height;

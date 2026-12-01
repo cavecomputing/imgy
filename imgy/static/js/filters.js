@@ -612,20 +612,52 @@ async function applyFilterExpression() {
  * On phones the filter bar sits at the bottom of the screen. Browsers that overlay the
  * on-screen keyboard instead of resizing the page would hide it, so lift it by the
  * keyboard's height.
+ *
+ * iOS scrolls the page when a field under where the keyboard opens takes focus, and only tells
+ * the page the keyboard's height once it is fully open, so a search bar lifted only then made the
+ * gallery jerk away and back. A tap on the bar therefore lifts it straight away, by the height the
+ * keyboard had last time, and focuses it itself: iOS decides whether to scroll before a native
+ * tap's focus event (React Aria's usePreventScroll does the same).
  */
 function trackKeyboardInset() {
     const vv = window.visualViewport;
     if (!vv) return;
+    const root = document.documentElement.style;
+    let keyboardHeight = Math.round(innerHeight * 0.45); // a guess, until a keyboard has been seen
+    try { keyboardHeight = Number(localStorage.getItem('keyboardHeight')) || keyboardHeight; } catch { /* storage blocked */ }
+    const setInset = (inset, viewportHeight) => {
+        root.setProperty('--keyboard-inset', `${Math.round(inset)}px`);
+        root.setProperty('--viewport-h', `${Math.round(viewportHeight)}px`); // the height left to the suggestions
+    };
     const update = () => {
         // iOS reports a negative offsetTop while the page is pulled down past the top (pull to
         // refresh), which would read as a keyboard that many pixels tall
         const inset = Math.max(0, window.innerHeight - vv.height - Math.max(0, vv.offsetTop));
-        document.documentElement.style.setProperty('--keyboard-inset', `${Math.round(inset)}px`);
-        document.documentElement.style.setProperty('--viewport-h', `${Math.round(vv.height)}px`); // the height left to the suggestions
+        if (inset > 100 && Math.round(inset) !== keyboardHeight) {
+            keyboardHeight = Math.round(inset);
+            try { localStorage.setItem('keyboardHeight', keyboardHeight); } catch { /* storage blocked */ }
+        }
+        setInset(inset, vv.height);
     };
     vv.addEventListener('resize', update);
     vv.addEventListener('scroll', update);
     update();
+
+    const input = Elements.tagSearch;
+    let startX = 0, startY = 0;
+    input.addEventListener('touchstart', (e) => { ({ clientX: startX, clientY: startY } = e.touches[0]); }, { passive: true });
+    input.addEventListener('touchend', (e) => {
+        const { clientX, clientY } = e.changedTouches[0];
+        const moved = Math.hypot(clientX - startX, clientY - startY) > 10;
+        if (document.activeElement === input || moved || !e.cancelable) return; // a drag, or placing the caret
+        e.preventDefault();
+        input.focus();
+    });
+    input.addEventListener('focus', () => {
+        if (!matchMedia('(pointer: coarse)').matches || innerHeight - vv.height > 100) return; // the keyboard is up already
+        setInset(keyboardHeight, innerHeight - keyboardHeight);
+        setTimeout(update, 1000); // the real height, or none for a hardware keyboard
+    });
 }
 
 /**
@@ -633,7 +665,8 @@ function trackKeyboardInset() {
  * bar sits at the bottom, where the keyboard opens, so each tap on it carried the gallery up by about
  * the keyboard's height and the closing keyboard left it there, one tap after another. From the tap
  * until a second after the keyboard closes, a scroll that no finger made is put back;
- * trackKeyboardInset() lifts the bar above the keyboard instead.
+ * trackKeyboardInset() lifts the bar above the keyboard instead, and lifting it early enough
+ * leaves iOS nothing to scroll.
  */
 function holdScrollWhileSearching() {
     let heldY = null;

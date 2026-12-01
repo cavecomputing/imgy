@@ -12,7 +12,6 @@ from pathlib import Path
 from .config import TRASH_FOLDER
 from .db import FILENAME_TABLES, TRASH_PREFIX, clear_filename, remove_from_groups, rename_filename
 from .media import normalize_active_filename
-from .thumbnails import delete_thumbnail
 
 MAX_TRASH_NAME_BYTES = 240
 
@@ -83,14 +82,6 @@ def record_trashed(conn, filename, trash_name):
     key = trash_key(trash_name, filename)
     rename_filename(conn, filename, key)
     remove_from_groups(conn, [filename])
-    return key
-
-
-def move_to_trash(conn, filename):
-    """Move a media file to the trash and re-key its rows. Raises on invalid or missing files."""
-    filename, _source, trash_name, _dest = move_file_to_trash(filename)
-    key = record_trashed(conn, filename, trash_name)
-    delete_thumbnail(filename)
     return key
 
 

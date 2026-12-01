@@ -1,7 +1,6 @@
 """Storage stats and housekeeping: orphan cleanup and thumbnail regeneration."""
 import os
 import shutil
-from pathlib import Path
 
 from flask import Blueprint
 

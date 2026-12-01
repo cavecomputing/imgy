@@ -14,6 +14,7 @@ from flask.sessions import SecureCookieSessionInterface
 
 from .config import PASSWORD
 from .db import get_db
+from .views import _asset_urls
 
 bp = Blueprint('auth', __name__)
 
@@ -122,12 +123,12 @@ def login():
     if session.get('signed_in'):
         return redirect(local_target(request.args.get('next')))
     if request.method == 'GET':
-        return render_template('login.html', error=None)
+        return render_template('login.html', error=None, assets=_asset_urls())
     right = check_password(request.form.get('password', ''))
     if right is None:
-        return render_template('login.html', error='Too many wrong passwords just now. Try again in a moment.'), 429
+        return render_template('login.html', error='Too many wrong passwords just now. Try again in a moment.', assets=_asset_urls()), 429
     if not right:
-        return render_template('login.html', error='That password is wrong.'), 401
+        return render_template('login.html', error='That password is wrong.', assets=_asset_urls()), 401
     session.clear()
     session['signed_in'] = True
     session.permanent = request.form.get('remember') == 'on'

@@ -45,7 +45,7 @@ function renderTrashRow(f) {
         <td class="cc-note">${esc(sizeText)}</td>
         <td class="cc-note">${esc(dateText)}</td>
         <td class="trash-actions">
-            <button class="cc-btn cc-btn--ghost btn-sm restore" type="button" title="Put it back where it was"><svg class="i i-xs" aria-hidden="true"><use href="#i-restore"/></svg><span>Restore</span></button>
+            <button class="cc-btn cc-btn--ghost btn-sm restore" type="button" title="Put it back where it was" aria-label="Restore ${esc(displayName)}"><svg class="i i-xs" aria-hidden="true"><use href="#i-restore"/></svg><span>Restore</span></button>
             <button class="icon-btn icon-btn--warn delete" type="button" title="Delete forever" aria-label="Delete ${esc(displayName)} forever"><svg class="i i-sm" aria-hidden="true"><use href="#i-x"/></svg></button>
         </td>
     `;
@@ -95,8 +95,9 @@ function toggleTrashModal() {
     if (Elements.trashModal.open) {
         Elements.trashModal.close();
     } else {
+        Elements.trashList.textContent = '';
         Elements.trashModal.showModal();
-        loadTrash();
+        loadTrash().catch(() => {});
     }
 }
 

@@ -19,7 +19,7 @@
             if (theme === 'light') document.querySelector('meta[name="theme-color"]').content = '#f9f5ea';
         } catch { /* storage blocked: keep the default */ }
     </script>
-    <link rel="stylesheet" href="/static/style.css">
+    <link rel="stylesheet" href="{{ assets['/static/style.css'] }}">
 </head>
 <body>
     <svg class="sprite" aria-hidden="true" focusable="false">
@@ -30,7 +30,7 @@
             <span class="brand"><span class="brand-mark"><svg aria-hidden="true"><use href="#i-logo"/></svg></span>imgy</span>
             <p>Enter the password to open your library.</p>
             {% if error %}<p class="cc-signin__error" role="alert">{{ error }}</p>{% endif %}
-            <div class="cc-field cc-field--stack"><label for="password">Password</label><input class="cc-input" id="password" name="password" type="password" autocomplete="current-password" required autofocus></div>
+            <div class="cc-field"><label for="password">Password</label><input class="cc-input" id="password" name="password" type="password" autocomplete="current-password" required autofocus></div>
             <label class="cc-checkbox"><input type="checkbox" name="remember" checked> Keep this device signed in</label>
             <button class="cc-btn cc-btn--primary cc-btn--block" type="submit"><span>Sign in</span></button>
         </form>

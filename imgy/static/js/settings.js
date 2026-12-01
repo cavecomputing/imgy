@@ -39,6 +39,8 @@ const LLM_DEFAULTS = {
 export async function loadSettings() {
     try {
         const res = await fetch('/api/settings');
+        if (res.status === 401) { location.assign('/login'); return; }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         State.settings = data;
         applyTheme(data.theme || 'system');
@@ -371,7 +373,8 @@ export function initLlmSettings() {
                 signal: controller.signal
             });
             clearTimeout(timeout);
-            const data = await resp.json();
+            if (resp.status === 401) { location.assign('/login'); return; }
+            const data = await resp.json().catch(() => ({}));
             if (resp.ok) {
                 showTestSuccess(data.model || testSettings.model);
                 saveSetting('llmProvider', testSettings.provider); // counts as set up, even on the defaults
@@ -475,7 +478,6 @@ function initTagsEditor() {
         if (State.excludeTags.delete(tag)) { State.activeTags.delete(newName); State.excludeTags.add(newName); }
         selectedTags.clear();
         await loadData();
-        renderFilterBarTags();
         const lightboxImage = Elements.lightbox.classList.contains('active') ? getCurrentLightboxImage() : null;
         if (lightboxImage) renderLightboxTagBar(lightboxImage.tags || [], lightboxImage.filename);
         await reloadTagGroups();

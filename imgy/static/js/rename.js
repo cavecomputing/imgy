@@ -3,7 +3,7 @@ import { showToast, withLoading } from './ui.js';
 import { api } from './api.js';
 import { applyRenameLocally } from './actions.js';
 
-async function doInlineRename(img, opts) {
+function doInlineRename(img, opts) {
     const { input, sizer, originalName, blurSaves, onCleanup } = opts;
     let finished = false;
     let blurTimer;
@@ -12,6 +12,7 @@ async function doInlineRename(img, opts) {
         finished = true;
         clearTimeout(blurTimer);
         sizer?.remove();
+        input.disabled = true;
         const newName = input.value.trim();
         if (doSave && newName && newName !== originalName) {
             try {
@@ -38,7 +39,7 @@ async function doInlineRename(img, opts) {
     };
 }
 
-export async function startInlineRename(img, titleEl, card) {
+export function startInlineRename(img, titleEl, card) {
     if (titleEl.style.display === 'none') return; // already renaming
     if (!titleEl.getClientRects().length) return; // hidden (a grouped card): the input couldn't take focus
     const originalName = titleEl.textContent;
@@ -56,7 +57,7 @@ export async function startInlineRename(img, titleEl, card) {
     input.focus();
     input.select();
 
-    await doInlineRename(img, {
+    doInlineRename(img, {
         input, sizer: null, originalName, blurSaves: false,
         onCleanup() {
             input.remove();
@@ -67,7 +68,7 @@ export async function startInlineRename(img, titleEl, card) {
     });
 }
 
-export async function startHeaderInlineRename(img, titleEl) {
+export function startHeaderInlineRename(img, titleEl) {
     if (titleEl.style.display === 'none') return; // already renaming
     const originalName = titleEl.textContent;
     const input = document.createElement('input');
@@ -78,7 +79,7 @@ export async function startHeaderInlineRename(img, titleEl) {
 
     // Grow the input with the name, measured in the title's own font
     const sizer = document.createElement('span');
-    sizer.style.cssText = 'position:absolute;visibility:hidden;white-space:pre;pointer-events:none';
+    sizer.style.cssText = 'position:fixed;top:0;left:0;visibility:hidden;white-space:pre;pointer-events:none';
     sizer.style.font = window.getComputedStyle(titleEl).font;
     document.body.appendChild(sizer);
     const fit = () => {
@@ -97,7 +98,7 @@ export async function startHeaderInlineRename(img, titleEl) {
     input.focus();
     input.select();
 
-    await doInlineRename(img, {
+    doInlineRename(img, {
         input, sizer, originalName, blurSaves: true,
         onCleanup() {
             input.remove();

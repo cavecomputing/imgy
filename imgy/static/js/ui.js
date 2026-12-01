@@ -49,7 +49,7 @@ export function showToast(msg) {
     toastTimer = setTimeout(() => setNotice(Elements.toastEl, false), CONFIG.TOAST_DURATION_MS);
 }
 
-export function setPressed(el, pressed) {
+function setPressed(el, pressed) {
     if (!el) return;
     el.setAttribute('aria-pressed', pressed ? 'true' : 'false');
 }

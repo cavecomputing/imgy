@@ -22,7 +22,7 @@ ENV PATH="/app/.venv/bin:$PATH"
 
 COPY app.py .
 COPY imgy/ imgy/
-COPY docker/entrypoint.sh .
+COPY --chmod=755 docker/entrypoint.sh .
 
 RUN mkdir -p /data
 
@@ -33,7 +33,7 @@ ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:5000/')" || exit 1
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/', timeout=4)" || exit 1
 
 ENTRYPOINT ["/app/entrypoint.sh"]
 # --preload sets up the database once, before the workers fork. Four workers switching a new

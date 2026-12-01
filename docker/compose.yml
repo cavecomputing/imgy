@@ -12,6 +12,15 @@ services:
     volumes:
       - ../data:/data
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - SETUID
+      - SETGID
     environment:
       - DATA_DIR=/data
       - ALLOWED_HOSTS=${ALLOWED_HOSTS:-}

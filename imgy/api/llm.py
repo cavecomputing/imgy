@@ -1,8 +1,9 @@
 """LLM auto-tagging. The browser sends the endpoint and model from its settings; the key stays on the server."""
+import ipaddress
 import json
 import logging
+import socket
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlparse
 
 from flask import Blueprint, abort
 
@@ -10,28 +11,44 @@ from .. import llm
 from ..db import active_tag_names, get_db
 from ..media import is_video
 from .common import active_file, json_body
-from .settings import llm_key_host, load_tag_groups, saved_llm_endpoint
+from .settings import llm_key_host, load_tag_groups, saved_llm_endpoint, url_origin
 
 logger = logging.getLogger(__name__)
 
 bp = Blueprint('llm', __name__)
 
 
+def _check_llm_target(host, port):
+    """Block link-local / cloud metadata addresses while still allowing localhost and LAN endpoints."""
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        return  # let urlopen surface connection errors normally
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        ip = getattr(ip, 'ipv4_mapped', None) or ip
+        if ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+            abort(400, 'That LLM API address is not allowed')
+
+
 def _endpoint(data):
     """(api_url, model, api_secret) from the request, defaulting to a local Ollama.
 
     The key is the one Test connection sends before it is saved, else the saved one. The saved key
-    only goes to the host it was saved for, so a request naming another URL can't collect it.
+    only goes to the exact origin (scheme, host, port) it was saved for.
     """
     api_url = data.get('api_url', llm.DEFAULT_API_URL)
-    if not isinstance(api_url, str) or urlparse(api_url).scheme not in ('http', 'https'):
-        abort(400, 'The LLM API URL must start with http:// or https://')
+    origin = url_origin(api_url)
+    if not origin:
+        abort(400, 'The LLM API URL must be a valid http:// or https:// address')
+    _check_llm_target(origin[1], origin[2])
     api_secret = data.get('api_secret')
     if not api_secret:
         with get_db() as conn:
             saved = saved_llm_endpoint(conn)
-        api_secret = saved.get('llmApiSecret', '') if urlparse(api_url).netloc == llm_key_host(saved) else ''
-    return api_url, str(data.get('model', llm.DEFAULT_MODEL)), str(api_secret)
+        api_secret = saved.get('llmApiSecret', '') if origin == llm_key_host(saved) else ''
+    model = data.get('model') or llm.DEFAULT_MODEL
+    return api_url, str(model), str(api_secret)
 
 
 @bp.post('/llm/test')
@@ -52,12 +69,12 @@ def test_connection():
             return {'error': 'Unexpected response format from LLM API'}, 502
         return {'success': True, 'response': text, 'model': model}
     except HTTPError as e:
-        error_body = e.read().decode(errors='replace')[:500]
+        error_body = e.read(2048).decode(errors='replace')[:500]
         logger.error(f'LLM test returned HTTP {e.code}: {error_body}')
-        return {'error': f'LLM API returned HTTP {e.code}: {error_body or e.reason}'}, 502
+        return {'error': f'LLM API returned HTTP {e.code}'}, 502
     except URLError as e:
         logger.error(f'LLM test connection failed: {e.reason}')
-        return {'error': f'LLM API connection failed: {e.reason}'}, 502
+        return {'error': 'LLM API connection failed'}, 502
     except Exception as e:
         logger.error(f'LLM test failed: {e}')
         return {'error': 'LLM connection test failed'}, 502
@@ -86,7 +103,7 @@ def analyze_image(filename):
         logger.info(f'LLM raw response: {raw_body[:1000]}')
         result = json.loads(raw_body)
     except HTTPError as e:
-        error_body = e.read().decode(errors='replace')[:500]
+        error_body = e.read(2048).decode(errors='replace')[:500]
         logger.error(f'LLM API returned HTTP {e.code}: {error_body}')
         return {'error': f'LLM API returned HTTP {e.code}'}, 502
     except URLError as e:

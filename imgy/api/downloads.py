@@ -3,15 +3,19 @@
 A download's progress lives in the downloads table rather than in memory, because the
 gunicorn worker that started it is rarely the one that answers the next poll.
 """
+import ipaddress
 import logging
 import os
 import re
 import shutil
+import socket
 import threading
 import time
 import uuid
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 import yt_dlp
 from flask import Blueprint, abort
@@ -30,6 +34,9 @@ logger = logging.getLogger(__name__)
 bp = Blueprint('downloads', __name__)
 
 ACTIVE = ('starting', 'downloading', 'processing')
+ACTIVE_SQL = ', '.join('?' * len(ACTIVE))
+MAX_ACTIVE_DOWNLOADS = 4
+SOCKET_TIMEOUT = 30
 # A download that hasn't written progress for this long died with its worker
 STALE_SECONDS = 300
 # Finished downloads stay listed this long, so every open page sees how they ended
@@ -42,17 +49,59 @@ ACCEPT = 'image/webp,image/png,image/jpeg,image/gif,text/html;q=0.9,*/*;q=0.8'
 NO_VIDEO = re.compile(r'No (video|media)|not a video|Unsupported URL')
 
 
+def _check_public_url(url):
+    """Validate that url is http/https and resolves only to public (global, non-multicast) IPs.
+
+    Returns the hostname, or raises ValueError with a user-facing reason.
+    """
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port
+    except ValueError:
+        raise ValueError('Paste a valid link that starts with http:// or https://')
+    if parsed.scheme not in ('http', 'https') or not parsed.hostname:
+        raise ValueError('Paste a link that starts with http:// or https://')
+    try:
+        infos = socket.getaddrinfo(parsed.hostname, port or (443 if parsed.scheme == 'https' else 80), type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        raise ValueError('Could not resolve that host')
+    if not infos:
+        raise ValueError('Could not resolve that host')
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        ip = getattr(ip, 'ipv4_mapped', None) or ip
+        if not ip.is_global or ip.is_multicast:
+            raise ValueError('Links to local or private addresses are not allowed')
+    return parsed.hostname
+
+
+class _PublicRedirectHandler(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        try:
+            _check_public_url(newurl)
+        except ValueError as e:
+            raise URLError(str(e))
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_IMAGE_OPENER = build_opener(_PublicRedirectHandler())
+
+
 @bp.post('/downloads')
 def start_download():
     data = json_body()
     url = data.get('url')
     url = url.strip() if isinstance(url, str) else ''
-    host = urlsplit(url).hostname if url else None
-    if urlsplit(url).scheme not in ('http', 'https') or not host:
-        abort(400, 'Paste a link that starts with http:// or https://')
+    try:
+        host = _check_public_url(url)
+    except ValueError as e:
+        abort(400, str(e))
     tags = request_tags(data.get('tags', []))
     download_id = uuid.uuid4().hex[:12]
     with get_db() as conn:
+        active = conn.execute(f'SELECT COUNT(*) FROM downloads WHERE status IN ({ACTIVE_SQL})', ACTIVE).fetchone()[0]
+        if active >= MAX_ACTIVE_DOWNLOADS:
+            abort(429, f'Too many downloads running at once (max {MAX_ACTIVE_DOWNLOADS})')
         conn.execute('DELETE FROM downloads WHERE updated_at < ?', (time.time() - 86400,))
         conn.execute('INSERT INTO downloads (id, url, site, status, updated_at) VALUES (?, ?, ?, ?, ?)',
                      (download_id, url, host.removeprefix('www.'), 'starting', time.time()))
@@ -66,19 +115,19 @@ def list_downloads():
     now = time.time()
     with get_db() as conn:
         conn.execute(f'''UPDATE downloads SET status = 'failed', error = 'The download stopped answering', updated_at = ?
-                         WHERE status IN {ACTIVE} AND updated_at < ?''', (now, now - STALE_SECONDS))
+                         WHERE status IN ({ACTIVE_SQL}) AND updated_at < ?''', (now, *ACTIVE, now - STALE_SECONDS))
         conn.commit()
         rows = conn.execute(f'''SELECT id, site, status, title, part, downloaded, total, filename, error FROM downloads
-                                WHERE status IN {ACTIVE} OR updated_at > ? ORDER BY rowid''',
-                            (now - SHOW_FINISHED_SECONDS,)).fetchall()
+                                WHERE status IN ({ACTIVE_SQL}) OR updated_at > ? ORDER BY rowid''',
+                            (*ACTIVE, now - SHOW_FINISHED_SECONDS)).fetchall()
     return {'downloads': [dict(row) for row in rows]}
 
 
 @bp.delete('/downloads/<download_id>')
 def cancel_download(download_id):
     with get_db() as conn:
-        conn.execute(f"UPDATE downloads SET status = 'cancelled', updated_at = ? WHERE id = ? AND status IN {ACTIVE}",
-                     (time.time(), download_id))
+        conn.execute(f"UPDATE downloads SET status = 'cancelled', updated_at = ? WHERE id = ? AND status IN ({ACTIVE_SQL})",
+                     (time.time(), download_id, *ACTIVE))
         conn.commit()
     return {'success': True}
 
@@ -88,10 +137,10 @@ def _download(download_id, url, tags):
     last_write = 0.0
 
     def update(**fields):
-        """Record progress, or stop the download if it was cancelled from any worker."""
+        """Record progress, or stop the download if it was cancelled or timed out."""
         with get_db() as conn:
             row = conn.execute('SELECT status FROM downloads WHERE id = ?', (download_id,)).fetchone()
-            if not row or row['status'] == 'cancelled':
+            if not row or row['status'] not in ACTIVE:
                 raise yt_dlp.utils.DownloadCancelled()
             fields['updated_at'] = time.time()
             assignments = ', '.join(f'{name} = ?' for name in fields)
@@ -123,6 +172,7 @@ def _download(download_id, url, tags):
         'merge_output_format': 'mp4',
         'match_filter': yt_dlp.utils.match_filter_func('!is_live'),
         'updatetime': False,  # the file's date is when it was added, as for an upload
+        'socket_timeout': SOCKET_TIMEOUT,
         'progress_hooks': [on_progress],
         'postprocessor_hooks': [on_postprocess],
         'quiet': True,
@@ -131,7 +181,7 @@ def _download(download_id, url, tags):
     try:
         workdir.mkdir(parents=True, exist_ok=True)
         with yt_dlp.YoutubeDL(options) as ydl:
-            path = _download_image(ydl, url, workdir, update, direct_only=True)
+            path = _download_image(url, workdir, update, direct_only=True)
             if not path:
                 try:
                     path = _download_video(ydl, url)
@@ -140,8 +190,8 @@ def _download(download_id, url, tags):
                     if not NO_VIDEO.search(str(e)):
                         raise
                     try:
-                        path = _download_image(ydl, url, workdir, update)
-                    except yt_dlp.networking.exceptions.RequestError:
+                        path = _download_image(url, workdir, update)
+                    except (HTTPError, URLError, ValueError):
                         path = None
                     if not path:
                         raise
@@ -174,14 +224,16 @@ def _download_video(ydl, url):
     return path
 
 
-def _download_image(ydl, url, workdir, update, direct_only=False):
+def _download_image(url, workdir, update, direct_only=False):
     """Save the image at url, or, unless direct_only, the image a web page names as its preview.
 
     Returns None when there is no image there. Only the headers are read of anything else, so a
     direct link to a video isn't fetched twice."""
+    _check_public_url(url)
+    req = Request(url, headers={'Accept': ACCEPT, 'User-Agent': 'Imgy'})
     try:
-        response = ydl.urlopen(yt_dlp.networking.Request(url, headers={'Accept': ACCEPT}))
-    except yt_dlp.networking.exceptions.RequestError:
+        response = _IMAGE_OPENER.open(req, timeout=SOCKET_TIMEOUT)
+    except (HTTPError, URLError):
         if direct_only:
             return None  # some sites refuse plain requests but still work through yt-dlp
         raise
@@ -189,8 +241,12 @@ def _download_image(ydl, url, workdir, update, direct_only=False):
         content_type = response.headers.get('Content-Type', '').split(';')[0].strip().lower()
         if content_type == 'text/html' and not direct_only:
             page_image = _page_image(response.read(2 * 1024 * 1024).decode(errors='replace'), response.url)
-            if page_image and urlsplit(page_image).scheme in ('http', 'https'):
-                return _download_image(ydl, page_image, workdir, update, direct_only=True)
+            if page_image:
+                try:
+                    _check_public_url(page_image)
+                except ValueError:
+                    return None
+                return _download_image(page_image, workdir, update, direct_only=True)
             return None
         if not content_type.startswith('image/'):
             return None

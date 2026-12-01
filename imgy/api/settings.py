@@ -1,6 +1,6 @@
 """App settings (a flat key/value store) and exclusive tag groups for the LLM tagger."""
 import json
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
 
 from flask import Blueprint, abort, request
 
@@ -17,6 +17,20 @@ ALLOWED_SETTINGS_KEYS = {
 }
 
 
+def url_origin(url):
+    """(scheme, host, port) for an http/https URL without userinfo, or None if invalid."""
+    if not isinstance(url, str):
+        return None
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port
+    except ValueError:
+        return None
+    if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password:
+        return None
+    return (parsed.scheme, parsed.hostname.lower(), port or (443 if parsed.scheme == 'https' else 80))
+
+
 def saved_llm_endpoint(conn):
     """The saved llmProvider, llmApiUrl and llmApiSecret, leaving out those never set."""
     return {row['key']: row['value'] for row in conn.execute(
@@ -24,10 +38,13 @@ def saved_llm_endpoint(conn):
 
 
 def llm_key_host(settings):
-    """The host the saved LLM key may be sent to. settings.js sends OpenRouter's fixed address."""
+    """The (scheme, host, port) origin the saved LLM key may be sent to.
+
+    settings.js sends OpenRouter's fixed HTTPS address.
+    """
     if settings.get('llmProvider') == 'openrouter':
-        return 'openrouter.ai'
-    return urlparse(settings.get('llmApiUrl') or DEFAULT_API_URL).netloc
+        return ('https', 'openrouter.ai', 443)
+    return url_origin(settings.get('llmApiUrl') or DEFAULT_API_URL)
 
 
 def load_tag_groups(conn):
@@ -75,15 +92,23 @@ def get_settings():
     return settings
 
 
+def _setting_text(value):
+    if value is None:
+        return ''
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    return str(value)
+
+
 @bp.put('/settings')
 def put_settings():
     """Upsert any allowed keys. Values are stored as text; the frontend coerces types."""
-    updates = {k: str(v) for k, v in json_body().items() if k in ALLOWED_SETTINGS_KEYS}
+    updates = {k: _setting_text(v) for k, v in json_body().items() if k in ALLOWED_SETTINGS_KEYS}
     if updates:
         with get_db() as conn:
             saved = saved_llm_endpoint(conn)
-            # The key goes only to the host it was saved for, so pointing the endpoint at another
-            # host drops it, or anyone who can change settings could send it to themselves
+            # The key goes only to the origin it was saved for, so moving to another host or
+            # downgrading the scheme drops it.
             if 'llmApiSecret' not in updates and llm_key_host({**saved, **updates}) != llm_key_host(saved):
                 updates['llmApiSecret'] = ''
             conn.executemany('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', updates.items())

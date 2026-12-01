@@ -55,7 +55,7 @@ export function saveSetting(key, value) {
 
 /** Save settings without waiting. api.put shows a failure in the error banner. */
 function putSettings(values) {
-    api.put('/api/settings', values).catch(() => {});
+    return api.put('/api/settings', values).catch(() => {});
 }
 
 export function getLlmSettings() {
@@ -254,22 +254,17 @@ export function initLlmSettings() {
         secretInput.placeholder = getLlmSettings().hasSecret ? 'Saved. Type a new key to replace it' : 'API key or Bearer token';
     }
 
-    const llmKeyHost = () => { try { return new URL(getLlmSettings().api_url).host; } catch { return ''; } };
+    const llmKeyOrigin = () => { try { return new URL(getLlmSettings().api_url).origin; } catch { return ''; } };
 
-    // Save the provider or endpoint. The server drops the saved key when the host it would go to
-    // changes (api/settings.py), so only a key typed in this visit carries over to the new host.
+    // Save the provider or endpoint. The server drops the saved key whenever the origin changes
+    // (api/settings.py), so never carry a key across to a different host or scheme.
     function saveEndpoint(key, value) {
-        const host = llmKeyHost();
+        const origin = llmKeyOrigin();
         State.settings[key] = value;
         const changes = { [key]: value };
-        if (llmKeyHost() !== host) {
+        if (llmKeyOrigin() !== origin) {
             delete State.settings.hasLlmApiSecret;
-            if (secretInput?.value) {
-                changes.llmApiSecret = secretInput.value;
-                State.settings.hasLlmApiSecret = 'true';
-            } else {
-                showSavedSecret();
-            }
+            showSavedSecret();
         }
         putSettings(changes);
     }
@@ -309,11 +304,14 @@ export function initLlmSettings() {
     });
     urlInput.onchange = () => saveEndpoint('llmApiUrl', urlInput.value.trim());
     modelInput.onchange = () => saveSetting('llmModel', modelInput.value.trim());
+    let pendingSecretSave = Promise.resolve();
     if (secretInput) secretInput.onchange = () => {
-        if (!secretInput.value) return;
-        saveSetting('llmApiSecret', secretInput.value);
+        const secret = secretInput.value.trim();
+        if (!secret) return;
+        pendingSecretSave = putSettings({ llmApiSecret: secret });
         delete State.settings.llmApiSecret;
-        State.settings.hasLlmApiSecret = 'true'; // the typed key stays in the box, so Test connection sends it
+        State.settings.hasLlmApiSecret = 'true';
+        showSavedSecret();
     };
     renameCheck.onchange = () => saveSetting('llmDoRename', renameCheck.checked);
     tagsCheck.onchange = () => saveSetting('llmDoTags', tagsCheck.checked);
@@ -361,6 +359,7 @@ export function initLlmSettings() {
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), CONFIG.LLM_TEST_TIMEOUT_MS);
         try {
+            await pendingSecretSave;
             const resp = await fetch('/api/llm/test', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },

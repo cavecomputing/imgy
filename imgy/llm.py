@@ -5,7 +5,9 @@ import io
 import json
 import logging
 import re
-from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .thumbnails import image_thumbnail
 
@@ -13,6 +15,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_API_URL = 'http://localhost:11434/v1/chat/completions'
 DEFAULT_MODEL = 'gemma3'
+MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 
 # The image is sent as a JPEG fitted within this: vision models scale bigger ones down anyway, hosted
 # APIs cap the upload's size and take only some formats (not BMP), and the cost grows with the bytes.
@@ -23,12 +26,25 @@ IMAGE_SIZE = (1568, 1568)
 _JSON_OBJECT = re.compile(r'\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}')
 
 
+class _NoRedirect(HTTPRedirectHandler):
+    """Refuse HTTP redirects so Authorization headers can never be forwarded to another host."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise HTTPError(req.full_url, code, 'Redirects are not allowed', headers, fp)
+
+
+_OPENER = build_opener(_NoRedirect())
+
+
 def build_headers(api_url, api_secret=''):
     headers = {'Content-Type': 'application/json'}
     secret = (api_secret or '').strip()
     if secret:
         headers['Authorization'] = secret if secret.lower().startswith('bearer ') else f'Bearer {secret}'
-    if 'openrouter.ai' in (api_url or ''):
+    try:
+        host = urlsplit(api_url or '').hostname
+    except ValueError:
+        host = None
+    if host == 'openrouter.ai':
         headers['HTTP-Referer'] = 'http://localhost'
         headers['X-OpenRouter-Title'] = 'Imgy'
     return headers
@@ -39,9 +55,11 @@ def post_chat(api_url, api_secret, payload, timeout):
 
     Raises urllib's HTTPError / URLError (or ValueError for a malformed URL).
     """
+    if urlsplit(api_url).scheme not in ('http', 'https'):
+        raise ValueError('API URL must use http or https')
     req = Request(api_url, data=json.dumps(payload).encode(), headers=build_headers(api_url, api_secret), method='POST')
-    with urlopen(req, timeout=timeout) as resp:
-        return resp.read().decode()
+    with _OPENER.open(req, timeout=timeout) as resp:
+        return resp.read(MAX_RESPONSE_BYTES).decode(errors='replace')
 
 
 def message_text(result):

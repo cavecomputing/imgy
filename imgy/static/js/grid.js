@@ -2,7 +2,7 @@
 import { State } from './state.js';
 import { Elements } from './dom.js';
 import { esc, formatCount, getDisplayFilename, getExtension, getImageBaseName, isVideo } from './utils.js';
-import { showToast } from './ui.js';
+import { showError, showToast } from './ui.js';
 import { api } from './api.js';
 import { reloadDataPreservingScroll } from './data.js';
 import { startInlineRename } from './rename.js';
@@ -599,6 +599,7 @@ export function openCardMenu(card) {
     Object.assign(held.style, { left: `${picture.left}px`, top: `${picture.top}px`, width: `${picture.width}px`, height: `${picture.height}px` });
     list.querySelector('[data-action="favorite"]').setAttribute('aria-pressed', img.is_favorite ? 'true' : 'false');
     Object.assign(list.querySelector('a'), { href: img.url, download: getDisplayFilename(img.filename) });
+    list.querySelector('[data-action="copy"]').hidden = isVideo(img.filename);
     menu.showPopover();
 
     // The menu's padding is the room a phone's notch and home bar take
@@ -616,12 +617,33 @@ export function openCardMenu(card) {
     list.style.transformOrigin = `${onLeft ? 'left' : 'right'} ${fitsBelow ? 'top' : 'bottom'}`; // it grows out of the corner by the picture
 }
 
+/** The file at `url` as a PNG, the one picture type every browser's clipboard takes, at full size */
+async function pngBlob(url) {
+    const original = await (await fetch(url)).blob();
+    if (original.type === 'image/png') return original;
+    const bitmap = await createImageBitmap(original);
+    const canvas = Object.assign(document.createElement('canvas'), { width: bitmap.width, height: bitmap.height });
+    canvas.getContext('2d').drawImage(bitmap, 0, 0);
+    bitmap.close();
+    // A canvas past the browser's size limit (about 16.7 million pixels on iPhones) gives no PNG
+    return new Promise((resolve, reject) => canvas.toBlob((png) => (png ? resolve(png) : reject(new Error('the picture is too large'))), 'image/png'));
+}
+
 const cardMenuActions = {
     favorite: async (img) => updateLocalState(img.filename, { is_favorite: await toggleFavorite(img.filename) }),
     tags: openGalleryTagFlyup,
     select: (img, card) => {
         if (!State.selectionMode) toggleSelectionMode();
         toggleImageSelection(img.filename, card?.isConnected ? card : null);
+    },
+    // Safari takes the write only within the tap, so it starts now and the PNG follows as a promise
+    copy: async (img) => {
+        try {
+            await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob(img.url) })]);
+            showToast('Copied');
+        } catch (err) {
+            showError(`Couldn't copy: ${err.message}`);
+        }
     },
     replace: (img) => pickReplacement(img.filename),
     trash: (img) => deleteImage(State.filteredImages.indexOf(img)),

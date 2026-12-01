@@ -1791,6 +1791,7 @@ html { -webkit-tap-highlight-color: transparent; }
         line-height: 20px;
     }
     .action-menu > button, .card-menu-list > * { display: flex; align-items: center; }
+    .card-menu-list > [hidden] { display: none; }
     .action-menu > button:active:not(:disabled), .card-menu-list > :active { scale: none; background: var(--hover); }
     .action-menu svg.i, .card-menu-list svg.i { width: 18px; height: 18px; stroke-width: 1.75; color: var(--fg-muted); }
     .action-menu .active, .action-menu .active svg.i { color: var(--ink-text); }

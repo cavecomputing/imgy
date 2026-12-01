@@ -31,7 +31,24 @@ const heights = new Map();  // measured block heights, margin included, by block
 let columnTracks = '';      // the grid's column sizes the heights were measured at
 let heldCard = null;        // the card the card menu is open for
 
-const shownThumbnails = new Set(); // thumbnails drawn before, which the browser has at hand: they show at once, the rest fade in
+// Thumbnails drawn lately or coming up next, oldest first, each held by an Image. The browser
+// forgets a picture once no element shows it, so without this a card taken out of the page and
+// drawn again (scrolling back) would load and decode its thumbnail again over a blank box.
+const THUMBNAIL_POOL = 600;
+const thumbnailPool = new Map();
+
+/** Load a thumbnail and keep it in memory, or make one already kept the most recent. */
+function holdThumbnail(url) {
+    let image = thumbnailPool.get(url);
+    thumbnailPool.delete(url);
+    if (!image) {
+        image = new Image();
+        image.src = url;
+        image.decode().catch(() => {}); // a broken thumbnail is the card's to show
+    }
+    thumbnailPool.set(url, image);
+    if (thumbnailPool.size > THUMBNAIL_POOL) thumbnailPool.delete(thumbnailPool.keys().next().value);
+}
 const blockKey = (block) => block.files.map(img => img.thumbnail_url).join('\n');
 const cardsOf = (el) => el.matches('.image-card') ? [el] : [...el.querySelectorAll('.image-card')];
 /** The height an element takes up in its column, its bottom margin included (cards and groups differ on phones). */
@@ -54,7 +71,7 @@ function createImageCard(img, idx) {
 
     card.innerHTML = `
         <div class="card-media">
-            <img src="${esc(img.thumbnail_url)}"${size} alt="${esc(baseName)}" loading="lazy" draggable="false">
+            <img src="${esc(img.thumbnail_url)}"${size} alt="${esc(baseName)}" draggable="false">
             ${video ? `<span class="card-play">${icon('play', 'i')}${esc(ext.slice(1).toUpperCase())}</span>` : ''}
             <span class="card-check" aria-hidden="true">${icon('check', 'i')}</span>
             <div class="card-actions">
@@ -71,11 +88,13 @@ function createImageCard(img, idx) {
     // the shape reserved for it, so it needs this as much as one that loads.
     const remeasure = () => remeasureSoon(card.closest('.image-group') || card);
     const thumb = card.querySelector('img');
+    holdThumbnail(img.thumbnail_url);
     thumb.addEventListener('load', remeasure);
     thumb.addEventListener('error', remeasure);
-    if (!shownThumbnails.has(img.thumbnail_url)) {
+    // A thumbnail still on its way fades in instead of popping onto its grey box; one in memory shows at once
+    if (!thumb.complete) {
         card.classList.add('arriving');
-        const show = () => { shownThumbnails.add(img.thumbnail_url); card.classList.remove('arriving'); };
+        const show = () => card.classList.remove('arriving');
         thumb.addEventListener('load', show, { once: true });
         thumb.addEventListener('error', show, { once: true });
     }
@@ -359,6 +378,8 @@ function renderNextBatch() {
     if (renderedCount >= State.filteredImages.length) return;
     const [added, end] = blocksFor(renderedCount, renderedCount + BATCH);
     renderedCount = end;
+    // Load the next two batches' thumbnails now, so they are at hand when their cards are drawn
+    State.filteredImages.slice(end, end + 2 * BATCH).forEach(img => holdThumbnail(img.thumbnail_url));
     blocks.push(...added);
     measureBlocks(added.filter(block => !heights.has(blockKey(block))));
     added.forEach(block => { block.height = heights.get(blockKey(block)); });

@@ -2,10 +2,13 @@
 /data/
 *.db
 *.db-*
+*.sqlite3
+*.log
 
 # Local configuration and secrets
 .env
 .env.*
+.flaskenv
 compose.override.yml
 docker-compose.override.yml
 *.pem

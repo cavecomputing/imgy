@@ -86,8 +86,6 @@ Browser-testing gotchas:
 
 - `uv run app.py` runs Flask with debug off, so templates are cached: restart the server after
   editing `index.html`.
-- Playwright's `fill('')` presses Delete, and Delete in the filter bar deletes the top suggestion
-  everywhere (after a confirm). Clear the filter with Ctrl+A and Backspace instead.
 - Playwright's Chromium can't play the H.264 sample video, so the "format may not be supported" toast
   there is expected.
 
@@ -104,11 +102,11 @@ follows is the map, plus the rules the code cannot tell you on its own.
 | [imgy/config.py](imgy/config.py) | Paths and limits, read once from the environment. |
 | [imgy/db.py](imgy/db.py) | Schema (`init_db()`), `get_db()`, and the trash-key helpers (`NOT_TRASHED`, `clear_filename()`). |
 | [imgy/media.py](imgy/media.py) | `safe_path()`, file walking, dimensions. |
-| [imgy/thumbnails.py](imgy/thumbnails.py) | Thumbnail generation. Pure cache, safe to delete wholesale. |
+| [imgy/thumbnails.py](imgy/thumbnails.py) | Thumbnail and 2400 px WebP display-preview generation. Pure cache, safe to delete wholesale. |
 | [imgy/trash.py](imgy/trash.py) | Soft delete and restore. |
 | [imgy/catalog.py](imgy/catalog.py) | The cached `/api/images` listing and `media_urls()`. |
 | [imgy/llm.py](imgy/llm.py) | LLM client and prompt. |
-| [imgy/views.py](imgy/views.py) | Page, media file and thumbnail routes, plus `/sw.js` (a worker only controls pages under its own path, so it is served from the root) and `/manifest.webmanifest`, built from `imgy/manifest.json` with fullscreen added for phones. |
+| [imgy/views.py](imgy/views.py) | Page, media file, thumbnail, and `/previews/` routes, plus `/sw.js` (a worker only controls pages under its own path, so it is served from the root) and `/manifest.webmanifest`, built from `imgy/manifest.json` with fullscreen added for phones. |
 | [imgy/api/](imgy/api/) | One blueprint per resource, all mounted under `/api`. |
 | [imgy/templates/](imgy/templates/) | `login.html`, the sign-in page, and `index.html`, the entire app. JS modules are in [imgy/static/js/](imgy/static/js/), entry [main.js](imgy/static/js/main.js). |
 | [imgy/static/](imgy/static/) | `style.css`, the whole look: theme tokens, layout and components. `fonts/` holds Geist, the one typeface, with its licence. |
@@ -171,10 +169,11 @@ The image installs the locked dependencies into `/app/.venv` (on `PATH`) with uv
 - **Settings.** A new setting needs its key in `ALLOWED_SETTINGS_KEYS` (`api/settings.py`) and its
   control in `settings.js` and `index.html`. A new environment variable goes in the README table.
 - **Supported file types.** Adding or dropping a format means changing every list of them:
-  `IMAGE_EXTENSIONS`, `VIDEO_EXTENSIONS` and `IMAGE_FORMATS` in `media.py`, `UPLOAD_EXTENSIONS` and
-  `VIDEO_EXTENSIONS` in `utils.js`, `FILE_TYPES` in `lightbox.js`, both `accept` lists in `index.html`,
-  and in the extension `extensionOfType` and the name check in `fileNameFor()` (`extension/upload.js`,
-  which ships as a new signed build).
+  `IMAGE_EXTENSIONS`, `VIDEO_EXTENSIONS` and `IMAGE_FORMATS` in `media.py`, `IMAGE_TYPES` and
+  `ACCEPT` in `api/downloads.py`, `UPLOAD_EXTENSIONS` and `VIDEO_EXTENSIONS` in `utils.js`,
+  `FILE_TYPES` in `lightbox.js`, both `accept` lists in `index.html`, and in the extension
+  `extensionOfType` and the name check in `fileNameFor()` (`extension/upload.js`, which ships as a
+  new signed build).
 - **Display previews.** Which pictures get a 2400 px preview is decided twice: `needsPreview()` in
   `lightbox.js` picks the address the viewer asks, and `image_preview()` in `thumbnails.py` decides
   what `/previews/` sends. Where they disagree, the viewer downloads the original twice.

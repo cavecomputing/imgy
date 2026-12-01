@@ -8,7 +8,7 @@ import { processBulkTagsFromInput, updateSelectionBar } from './selection.js';
 import { addTags, removeTags } from './actions.js';
 import { collectTagMutations, getCommonTags, pickSuggestion, planTagExpression, splitTagTokens, tryTabCompletion } from './tags.js';
 import { toggleTagFilter } from './filters.js';
-import { renderLightboxTagBar } from './lightbox.js';
+import { closeLightbox, renderLightboxTagBar } from './lightbox.js';
 import { llmQueueAdd } from './llm.js';
 import { getLlmSettings } from './settings.js';
 
@@ -96,9 +96,22 @@ export function closeGalleryTagFlyup() {
     _galleryCloseTimer = setTimeout(cleanup, CONFIG.FLYUP_CLOSE_DELAY_MS);
 }
 
+export function syncBulkFlyupSelection() {
+    if (!State.bulkTagFlyupMode || !State.currentQuickTagImage) return;
+    if (State.selectedImages.size === 0) {
+        closeGalleryTagFlyup();
+        return;
+    }
+    State.currentQuickTagImage._bulkFilenames = getSelectedFilenames();
+    Elements.galleryTagTitle.textContent = `${State.selectedImages.size} selected`;
+    refreshBulkVirtualTags(State.currentQuickTagImage);
+    renderActiveQuickTagPanel();
+}
+
 export function openLightboxTagFlyup() {
     const img = getCurrentLightboxImage();
     if (!img) return;
+    clearTimeout(_galleryCloseTimer);
     ActiveFlyup.setLightbox();
     State.currentQuickTagImage = img;
     State.quickTagIndex = -1;
@@ -130,7 +143,10 @@ export function toggleLightboxTagFlyup() {
     // where the viewer's own sits at the bottom of the screen with its matches behind the keys
     if (isPhoneLayout()) {
         if (isGalleryTagFlyupOpen()) closeGalleryTagFlyup();
-        else openGalleryTagFlyup(getCurrentLightboxImage());
+        else {
+            const img = getCurrentLightboxImage();
+            if (img) openGalleryTagFlyup(img);
+        }
         return;
     }
     if (isLightboxTagFlyupOpen()) closeLightboxTagFlyup();
@@ -255,8 +271,13 @@ function renderQuickTagCurrent(plan) {
             + (bulk ? `<span class="chip-n" title="On ${formatCount(count, 'file')}">${count}</span>` : '')
             + `<button class="chip-x" type="button" title="Remove" aria-label="Remove ${esc(t)} from ${bulk ? 'the selection' : 'this file'}"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>`;
         chip.querySelector('.chip-label').addEventListener('click', () => {
+            const onViewer = Elements.galleryTagFlyup.classList.contains('on-viewer');
             toggleTagFilter(t);
             closeGalleryTagFlyup();
+            if (onViewer) {
+                closeLightbox();
+                showToast(`Filtered by ${t}`);
+            }
         });
         chip.querySelector('.chip-x').addEventListener('click', () => removeQuickTagFromContext(img, t));
         row.appendChild(chip);
@@ -267,7 +288,7 @@ function renderQuickTagCurrent(plan) {
 
 function getQuickTagLastToken() {
     const val = ActiveFlyup.input.value;
-    const tokens = val.split(/\s+/);
+    const tokens = val.split(State.bulkTagFlyupMode ? /[\s,]+/ : /\s+/);
     const raw = tokens[tokens.length - 1] || '';
     const isRemove = raw.startsWith('-');
     const isAdd = raw.startsWith('+');
@@ -277,11 +298,11 @@ function getQuickTagLastToken() {
 
 /** Put a tag in place of the token being typed, keeping its - or + prefix. */
 function replaceQuickTagLastToken(tag) {
-    const tokens = ActiveFlyup.input.value.split(/\s+/);
-    const last = tokens[tokens.length - 1] || '';
-    const prefix = last.startsWith('-') ? '-' : last.startsWith('+') ? '+' : '';
-    tokens[tokens.length - 1] = prefix + tag;
-    ActiveFlyup.input.value = tokens.join(' ') + ' ';
+    const val = ActiveFlyup.input.value;
+    const { raw } = getQuickTagLastToken();
+    const prefix = raw.startsWith('-') ? '-' : raw.startsWith('+') ? '+' : '';
+    const head = raw ? val.slice(0, val.length - raw.length) : val;
+    ActiveFlyup.input.value = `${head}${prefix}${tag} `;
 }
 
 function quickTagInsertSuggestion(tag) {
@@ -294,9 +315,12 @@ function quickTagInsertSuggestion(tag) {
 async function removeQuickTagFromContext(img, tag) {
     if (!img) return;
     if (State.bulkTagFlyupMode) {
-        await removeTags(img._bulkFilenames || [], [tag]);
-        refreshBulkVirtualTags(img);
+        const targets = getSelectedFilenames();
+        if (!targets.length) { closeGalleryTagFlyup(); return; }
+        await removeTags(targets, [tag]);
+        syncBulkFlyupSelection();
         updateSelectionBar();
+        if (!isGalleryTagFlyupOpen()) return;
     } else {
         await removeTags([img.filename], [tag]);
     }
@@ -450,8 +474,8 @@ export function initFlyups() {
             console.error('Bulk tag operation failed:', err);
         } finally {
             if (State.currentQuickTagImage === img) {
-                refreshBulkVirtualTags(img);
-                resetQuickTagInput();
+                syncBulkFlyupSelection();
+                if (isGalleryTagFlyupOpen()) resetQuickTagInput();
             }
             updateSelectionBar();
         }
@@ -509,6 +533,7 @@ export function initFlyups() {
         if (!State.bulkTagFlyupMode && tokens.includes('=')) { showToast('"=" only works on a selection'); return; }
         if (!State.bulkTagFlyupMode && tokens.includes('++')) { showToast('"++" only works on a selection'); return; }
         if (tokens.includes('?') && tokens.length > 1) { showToast('"?" must be the only token'); return; }
+        if (tokens.includes('--') && tokens.length > 1) { showToast('"--" must be the only token'); return; }
 
         if (tokens.length === 0) return;
 

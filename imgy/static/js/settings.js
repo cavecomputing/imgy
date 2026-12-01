@@ -169,9 +169,6 @@ async function initTagGroupsEditor() {
                 const gi = parseInt(row.dataset.idx);
                 const tag = btn.dataset.tag;
                 groups[gi].tags = groups[gi].tags.filter(t => t !== tag);
-                if (groups[gi].tags.length < 2) {
-                    groups.splice(gi, 1);
-                }
                 save();
                 render();
             };
@@ -282,6 +279,9 @@ export function initLlmSettings() {
             urlGroup.classList.remove('hidden-provider');
             urlInput.value = State.settings.llmApiUrl || LLM_DEFAULTS.llmApiUrl;
             modelInput.placeholder = LLM_DEFAULTS.llmModel;
+            if (!modelInput.value.trim() || modelInput.value.trim() === OPENROUTER_DEFAULT_MODEL) {
+                modelInput.value = LLM_DEFAULTS.llmModel;
+            }
         }
     }
 
@@ -298,7 +298,7 @@ export function initLlmSettings() {
             if (!radio.checked) return;
             saveEndpoint('llmProvider', radio.value);
             updateProviderVisibility(radio.value);
-            if (radio.value === 'openrouter') saveSetting('llmModel', modelInput.value.trim());
+            saveSetting('llmModel', modelInput.value.trim());
             clearTestStatus();
         };
     });

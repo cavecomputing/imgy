@@ -137,13 +137,15 @@ function leaveUntaggedFilter() {
 
 export function toggleTagFilter(t) {
     leaveUntaggedFilter();
-    State.activeTags.has(t) ? State.activeTags.delete(t) : State.activeTags.add(t);
+    if (State.activeTags.has(t)) State.activeTags.delete(t);
+    else { State.excludeTags.delete(t); State.activeTags.add(t); }
     applyFilters(); renderFilterBarTags();
 }
 
 function toggleExcludeTag(t) {
     leaveUntaggedFilter();
-    State.excludeTags.has(t) ? State.excludeTags.delete(t) : State.excludeTags.add(t);
+    if (State.excludeTags.has(t)) State.excludeTags.delete(t);
+    else { State.activeTags.delete(t); State.excludeTags.add(t); }
     applyFilters(); renderFilterBarTags();
 }
 
@@ -179,18 +181,19 @@ function renameTagInFilters(oldName, newName) {
 async function renameTagGlobally(tag) {
     State.confirmInProgress = true;
     const newName = prompt(`Rename "${tag}" on every file to:`, tag);
-    if (!newName || newName.trim().toLowerCase() === tag) {
+    const trimmed = newName?.trim().toLowerCase();
+    if (!trimmed || trimmed === tag) {
         resetTagSearch({ focus: true, render: true });
         releaseTagSearchConfirmSoon();
         return;
     }
     // Keep confirmInProgress true through the entire async flow to prevent blur from hiding suggestions
     try {
-        await api.post('/api/tags/rename', { old_tag: tag, new_tag: newName });
-        renameTagInFilters(tag, newName.trim().toLowerCase());
+        await api.post('/api/tags/rename', { old_tag: tag, new_tag: trimmed });
+        renameTagInFilters(tag, trimmed);
         resetTagSearch({ render: false });
         await loadData();
-        showToast(`Renamed "${tag}" to "${newName.trim().toLowerCase()}"`);
+        showToast(`Renamed "${tag}" to "${trimmed}"`);
     } finally {
         resetTagSearch({ focus: true, render: true });
         releaseTagSearchConfirmSoon();
@@ -495,18 +498,21 @@ async function applyFilterExpression() {
         if (orphaned.length === 0) { showToast('No unused tags to delete'); resetTagSearch(); return; }
         State.confirmInProgress = true;
         const confirmed = confirm(`Delete ${formatCount(orphaned.length, 'unused tag')} from the database? This cannot be undone.`);
-        if (confirmed) {
-            for (const tag of orphaned) {
-                await api.delete(`/api/tags/remove-all?tag=${encodeURIComponent(tag)}`);
-                State.activeTags.delete(tag);
-                State.excludeTags.delete(tag);
+        try {
+            if (confirmed) {
+                for (const tag of orphaned) {
+                    await api.delete(`/api/tags/remove-all?tag=${encodeURIComponent(tag)}`);
+                    State.activeTags.delete(tag);
+                    State.excludeTags.delete(tag);
+                }
+                resetTagSearch({ render: false });
+                await loadData();
+                showToast(`Deleted ${formatCount(orphaned.length, 'unused tag')}`);
             }
-            resetTagSearch({ render: false });
-            await loadData();
-            showToast(`Deleted ${formatCount(orphaned.length, 'unused tag')}`);
+        } finally {
+            resetTagSearch({ focus: true, render: true });
+            releaseTagSearchConfirmSoon();
         }
-        resetTagSearch({ focus: true, render: true });
-        releaseTagSearchConfirmSoon();
         return;
     }
 
@@ -514,36 +520,42 @@ async function applyFilterExpression() {
         const fTokens = splitTagTokens(rawTerm, /\s+/);
         if (fTokens.includes('=')) { showToast('"=" only works in the bulk tag editor'); resetTagSearch(); return; }
         if (fTokens.includes('++')) { showToast('"++" only works in the bulk tag editor'); resetTagSearch(); return; }
+        if (fTokens.includes('--')) { showToast('"--" must be the only token'); resetTagSearch(); return; }
         const { toDelete, toFilter, toExclude, toRename, toCreate } = parseFilterExpressionTokens(fTokens);
-        let deleted = false;
-        if (toDelete.length > 0) {
-            State.confirmInProgress = true;
-            const confirmed = confirm(`Remove ${toDelete.map(t => `"${t}"`).join(', ')} from every file? This cannot be undone.`);
-            if (confirmed) {
-                deleted = true;
-                State.confirmInProgress = false;
-                for (const tag of toDelete) {
-                    await api.delete(`/api/tags/remove-all?tag=${encodeURIComponent(tag)}`);
-                    State.activeTags.delete(tag);
-                    State.excludeTags.delete(tag);
+        let mutated = false;
+        let confirmSet = false;
+        try {
+            if (toDelete.length > 0) {
+                State.confirmInProgress = true;
+                confirmSet = true;
+                const confirmed = confirm(`Remove ${toDelete.map(t => `"${t}"`).join(', ')} from every file? This cannot be undone.`);
+                if (confirmed) {
+                    for (const tag of toDelete) {
+                        await api.delete(`/api/tags/remove-all?tag=${encodeURIComponent(tag)}`);
+                        mutated = true;
+                        State.activeTags.delete(tag);
+                        State.excludeTags.delete(tag);
+                    }
                 }
-            } else {
-                releaseTagSearchConfirmSoon();
             }
+            for (const { oldN, newN } of toRename) {
+                await api.post('/api/tags/rename', { old_tag: oldN, new_tag: newN });
+                mutated = true;
+                renameTagInFilters(oldN, newN);
+            }
+            for (const tag of toCreate) {
+                await api.post('/api/tags/create', { tag });
+                mutated = true;
+            }
+            if (toCreate.length) showToast(`Created ${formatCount(toCreate.length, 'tag')}`);
+            for (const tag of toExclude) toggleExcludeTag(tag);
+            for (const tag of toFilter) toggleTagFilter(tag);
+        } finally {
+            resetTagSearch({ render: false });
+            if (mutated) await loadData().catch(() => {});
+            resetTagSearch({ focus: true, render: true });
+            if (confirmSet) releaseTagSearchConfirmSoon();
         }
-        for (const { oldN, newN } of toRename) {
-            await api.post('/api/tags/rename', { old_tag: oldN, new_tag: newN });
-            renameTagInFilters(oldN, newN);
-        }
-        for (const tag of toCreate) {
-            await api.post('/api/tags/create', { tag });
-        }
-        if (toCreate.length) showToast(`Created ${formatCount(toCreate.length, 'tag')}`);
-        for (const tag of toExclude) toggleExcludeTag(tag);
-        for (const tag of toFilter) toggleTagFilter(tag);
-        resetTagSearch({ render: false });
-        if (deleted || toRename.length > 0 || toCreate.length > 0) await loadData();
-        resetTagSearch({ focus: true, render: true });
         return;
     }
 
@@ -551,16 +563,17 @@ async function applyFilterExpression() {
     if (term === '=') { showToast('"=" only works in the bulk tag editor'); resetTagSearch(); return; }
     if (term === '++') { showToast('"++" only works in the bulk tag editor'); resetTagSearch(); return; }
     if (term.includes('>')) {
-        const [oldN, newN] = term.split('>').map(s => s.trim().toLowerCase());
-        if (oldN && !State.allTags.includes(oldN)) { showToast(`No tag named "${oldN}"`); return; }
-        if (oldN && newN) {
-            await api.post('/api/tags/rename', { old_tag: oldN, new_tag: newN });
-            renameTagInFilters(oldN, newN);
-            resetTagSearch({ render: false });
-            await loadData();
-            showToast(`Renamed "${oldN}" to "${newN}"`);
-            resetTagSearch({ focus: true, render: true });
-        } else { showToast('Rename syntax: oldname>newname'); }
+        const parts = term.split('>').map(s => s.trim().toLowerCase());
+        const [oldN, newN] = parts;
+        if (parts.length !== 2 || !oldN || !newN) { showToast('Rename syntax: oldname>newname'); return; }
+        if (oldN === newN) { showToast(`"${oldN}" is already named that`); return; }
+        if (!State.allTags.includes(oldN)) { showToast(`No tag named "${oldN}"`); return; }
+        await api.post('/api/tags/rename', { old_tag: oldN, new_tag: newN });
+        renameTagInFilters(oldN, newN);
+        resetTagSearch({ render: false });
+        await loadData();
+        showToast(`Renamed "${oldN}" to "${newN}"`);
+        resetTagSearch({ focus: true, render: true });
         return;
     }
     const { isGlobalDelete, isExcludeMode, isCreateMode, term: searchTerm } = parseLastToken(term);
@@ -782,9 +795,9 @@ export function initFilters() {
             if (pick && !/\s/.test(Elements.tagSearch.value.trim())) { chooseSuggestion(pick); return; }
             if (pick) replaceLastToken(pick);
             await applyFilterExpression();
-        } else if (e.key === 'Delete' && suggestionsVisible) {
+        } else if (e.key === 'Delete' && suggestionsVisible && State.suggestionIndex > -1) {
             e.preventDefault();
-            const tag = State.suggestionIndex > -1 ? matches[State.suggestionIndex] : matches[0];
+            const tag = matches[State.suggestionIndex];
             if (tag) deleteTagGlobally(tag);
         } else if (e.key === 'Escape') {
             hideSuggestions();

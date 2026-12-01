@@ -8,6 +8,7 @@ import { api } from './api.js';
 import { renderImageGrid } from './grid.js';
 import { updateSelectionBar } from './selection.js';
 import { renderFilterBarTags } from './filters.js';
+import { syncBulkFlyupSelection } from './flyup.js';
 import { updateLightboxContent } from './lightbox.js';
 import { saveSetting } from './settings.js';
 import { setTrashCount } from './trash.js';
@@ -170,10 +171,15 @@ export function applyFilters() {
     // Prune selections that are no longer visible
     if (State.selectedImages.size > 0) {
         const visibleSet = new Set(State.filteredImages.map(i => i.filename));
+        let pruned = false;
         for (const fn of State.selectedImages) {
-            if (!visibleSet.has(fn)) State.selectedImages.delete(fn);
+            if (!visibleSet.has(fn)) {
+                State.selectedImages.delete(fn);
+                pruned = true;
+            }
         }
         updateSelectionBar();
+        if (pruned) syncBulkFlyupSelection();
     }
 
     renderImageGrid(previous);

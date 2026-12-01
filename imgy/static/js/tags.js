@@ -1,6 +1,6 @@
 /** Parsing for the tag expression syntax shared by the search bar and the tag flyups. */
 import { State } from './state.js';
-import { esc, formatCount } from './utils.js';
+import { esc, formatCount, isVideo } from './utils.js';
 import { showToast } from './ui.js';
 
 export function splitTagTokens(str, separator = /[\s,]+/) {
@@ -15,10 +15,16 @@ export function collectTagMutations(tokens, options = {}) {
     const toRename = [];
 
     for (const token of tokens) {
+        if (token === '-' || token === '+') continue;
         if (token.includes('>')) {
-            const [oldName, newName] = token.split('>').map(s => s.trim().toLowerCase());
-            if (!oldName || !newName) {
+            const parts = token.split('>').map(s => s.trim().toLowerCase());
+            const [oldName, newName] = parts;
+            if (parts.length !== 2 || !oldName || !newName) {
                 showToast('Rename syntax: oldname>newname');
+                continue;
+            }
+            if (oldName === newName) {
+                showToast(`"${oldName}" is already named that`);
                 continue;
             }
             if (existingTags && !existingTags.has(oldName)) {
@@ -59,11 +65,18 @@ export function parseFilterExpressionTokens(tokens) {
 
     for (const token of tokens) {
         if (token.includes('>')) {
-            const [oldN, newN] = token.split('>').map(s => s.trim().toLowerCase());
-            if (oldN && newN) toRename.push({ oldN, newN });
-            else showToast('Rename syntax: oldname>newname');
+            const parts = token.split('>').map(s => s.trim().toLowerCase());
+            const [oldN, newN] = parts;
+            if (parts.length !== 2 || !oldN || !newN) { showToast('Rename syntax: oldname>newname'); continue; }
+            if (oldN === newN) { showToast(`"${oldN}" is already named that`); continue; }
+            const existing = State.allTags.find(t => t.toLowerCase() === oldN);
+            if (!existing) { showToast(`No tag named "${oldN}"`); continue; }
+            toRename.push({ oldN: existing, newN });
         } else if (token.startsWith('--') && token.length > 2) {
-            toDelete.push(token.slice(2).toLowerCase());
+            const tagName = token.slice(2).toLowerCase();
+            const found = State.allTags.find(t => t.toLowerCase() === tagName);
+            if (found) toDelete.push(found);
+            else showToast(`No tag named "${tagName}"`);
         } else if (token.startsWith('-') && token.length > 1) {
             const tagName = token.slice(1).toLowerCase();
             const found = State.allTags.find(t => t.toLowerCase() === tagName);
@@ -176,7 +189,9 @@ export function planTagExpression(tokens, ctx) {
         return result;
     }
     if (special === '?') {
-        row('?', '', `Sends ${bulk ? `${strong(formatCount(n, 'file'))}` : 'this file'} to ${strong(ctx.llm?.model || 'the model')} to ${esc(ctx.llm?.verbs || 'tag it')}.`);
+        const images = files.filter(f => !isVideo(f.filename));
+        if (!images.length) row('?', 'warn', `Videos can't be auto-tagged.`, true);
+        else row('?', '', `Sends ${bulk ? `${strong(formatCount(images.length, 'image'))}` : 'this file'} to ${strong(ctx.llm?.model || 'the model')} to ${esc(ctx.llm?.verbs || 'tag it')}.`);
         return result;
     }
     if (special === '--') {
@@ -202,8 +217,10 @@ export function planTagExpression(tokens, ctx) {
 
     for (const token of tokens) {
         if (token.includes('>')) {
-            const [oldName, newName] = token.split('>').map(s => s.trim().toLowerCase());
-            if (!oldName || !newName) { row(token, 'warn', `Rename needs ${strong('old>new')}.`, true); continue; }
+            const parts = token.split('>').map(s => s.trim().toLowerCase());
+            const [oldName, newName] = parts;
+            if (parts.length !== 2 || !oldName || !newName) { row(token, 'warn', `Rename needs ${strong('old>new')}.`, true); continue; }
+            if (oldName === newName) { row(token, 'warn', 'New name must be different.', true); continue; }
             const k = have(oldName);
             if (!k) { row(token, 'warn', `${strong(oldName)} isn't on ${bulk ? 'any selected file' : 'this file'}.`, true); continue; }
             const where = bulk ? (k === n ? (n === 1 ? 'the file' : `all ${n} files`) : `the ${formatCount(k, 'file')} that have it`) : 'this file';

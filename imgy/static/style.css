@@ -679,6 +679,8 @@ button.chip { cursor: pointer; }
 .image-grid:not(.selection-mode) .image-card:hover .card-media::after,
 .image-grid:not(.selection-mode) .card-actions.shown { opacity: 1; pointer-events: auto; }
 .image-group-grid .card-foot, .image-group-grid .card-media::after { display: none; }
+/* no hover while the page scrolls (grid.js); not on touch screens, where a finger that stops a scroll must reach its card */
+@media (hover: hover) { .image-grid.scrolling { pointer-events: none; } }
 
 .card-play {
     position: absolute;

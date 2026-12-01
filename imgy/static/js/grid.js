@@ -600,6 +600,15 @@ export function initGrid() {
     window.addEventListener('scroll', updateWindowSoon, { passive: true });
     // style.css fades the cards under the header only once there are cards under it
     window.addEventListener('scroll', () => document.documentElement.classList.toggle('scrolled', scrollY > 0), { passive: true });
+    // Safari moves hover onto each card the page scrolls under a still pointer, fading its buttons in and
+    // out on every one; style.css turns the cards' pointer events off until the scroll has paused
+    let scrollPause = 0;
+    window.addEventListener('scroll', () => {
+        if (document.body.classList.contains('is-reordering')) return; // a drag scrolls the page and needs the cards
+        Elements.imageGrid.classList.add('scrolling');
+        clearTimeout(scrollPause);
+        scrollPause = setTimeout(() => Elements.imageGrid.classList.remove('scrolling'), 150);
+    }, { passive: true });
     document.getElementById('toTopBtn').addEventListener('click', () => {
         scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
     });

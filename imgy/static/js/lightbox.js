@@ -1,7 +1,7 @@
 /** Full-screen viewer with a details panel, zoom, pan, pinch, and swipe navigation. */
 import { getCurrentLightboxImage, State } from './state.js';
 import { Elements } from './dom.js';
-import { esc, formatCount, formatFileSize, formatShortDate, getDisplayFilename, getExtension, getImageBaseName, isVideo } from './utils.js';
+import { encodePath, esc, formatCount, formatFileSize, formatShortDate, getDisplayFilename, getExtension, getImageBaseName, isVideo } from './utils.js';
 import { setToggleButtonState, showToast } from './ui.js';
 import { applyFilters } from './data.js';
 import { startHeaderInlineRename } from './rename.js';
@@ -220,8 +220,15 @@ function scheduleSettledWork(version) {
         }
         if (version !== shownVersion || !Elements.lightbox.classList.contains('active')) return;
 
-        // 2. Upgrade current image from display preview to untouched raw original
-        if (!isVideo(cur.filename) && Elements.lightboxImage.getAttribute('src') !== cur.url) {
+        // 2. Upgrade current image from display preview to untouched raw original.
+        // Skip upgrading a WebP/PNG whose preview already arrived at full dimensions (e.g. an
+        // animated WebP/APNG > 2400 px where /previews/ returned the untouched original).
+        const curExt = getExtension(cur.filename).toLowerCase();
+        const previewIsOriginal = (curExt === '.webp' || curExt === '.png')
+            && cur.width && cur.height
+            && Elements.lightboxImage.naturalWidth === cur.width
+            && Elements.lightboxImage.naturalHeight === cur.height;
+        if (!isVideo(cur.filename) && Elements.lightboxImage.getAttribute('src') !== cur.url && !previewIsOriginal) {
             const fullEntry = loadCached(cur.url, estimatedBytes(cur, false));
             const ok = fullEntry.decoded ? true : await fullEntry.promise;
             if (version !== shownVersion || !Elements.lightbox.classList.contains('active')) return;
@@ -340,18 +347,29 @@ function land() {
     flight = null;
 }
 
+function releaseVideo(video) {
+    if (!video) return;
+    video.onerror = null;
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+    video.remove();
+}
+
 export function openLightbox(idx) {
+    if (!State.filteredImages[idx]) return;
     finishClosing();
     land();
     State.lightboxScrollY = window.scrollY;
     State.currentImageIndex = idx;
-    openedFilename = State.filteredImages[idx]?.filename ?? null;
+    openedFilename = State.filteredImages[idx].filename;
     shownFilename = null;
     const card = cardPicture(idx);
     updateLightboxContent();
     Elements.lightbox.classList.add('active');
     document.body.style.overflow = 'hidden';
     if (!lightboxHistoryPushed) {
+        ignoringPop = 0; // any pending history.back() from a quick close is superseded by pushState
         history.pushState({ ...history.state, imgyLightbox: true }, '');
         lightboxHistoryPushed = true;
     }
@@ -411,7 +429,7 @@ function finishClosing() {
     if (!Elements.lightbox.classList.contains('closing')) return;
     land();
     Elements.lightbox.classList.remove('closing');
-    Elements.lightboxContent.querySelector('video.lightbox-video')?.remove();
+    releaseVideo(Elements.lightboxContent.querySelector('video.lightbox-video'));
     Elements.lightboxExif.textContent = '';
     Elements.lightboxImage.removeAttribute('src'); // lets the browser drop the decoded original
     Elements.lightboxAmbient.removeAttribute('src');
@@ -439,9 +457,8 @@ export function updateLightboxContent() {
     abortInFlight(videoMode ? new Set() : new Set([displayUrl, fullUrl]));
     const version = ++shownVersion;
 
-    // Remove any existing video element
-    const existingVideo = Elements.lightboxContent.querySelector('video.lightbox-video');
-    if (existingVideo) { existingVideo.pause(); existingVideo.remove(); }
+    // Remove any existing video element cleanly so hardware decoders / streams are released
+    releaseVideo(Elements.lightboxContent.querySelector('video.lightbox-video'));
 
     if (videoMode) {
         shownFilename = img.filename;
@@ -459,7 +476,7 @@ export function updateLightboxContent() {
         video.src = fullUrl;
         video.poster = img.thumbnail_url;
         fitToFile(video, img); // else it opens at the poster's size and grows once the video's own size is known
-        video.onerror = () => showToast('This video format may not be supported by your browser');
+        video.onerror = () => { if (version === shownVersion) showToast('This video format may not be supported by your browser'); };
         // Once its metadata is ready, warm the next file as images do
         video.addEventListener('loadedmetadata', () => { if (version === shownVersion) scheduleSettledWork(version); }, { once: true });
         Elements.lightboxContent.insertBefore(video, Elements.prevImageBtn);
@@ -631,10 +648,10 @@ function applyExifRows(data) {
     const el = Elements.lightboxExif;
     const rows = [];
     if (data.date) {
-        // EXIF date format: "YYYY:MM:DD HH:MM:SS"
-        const parts = data.date.split(' ');
+        // EXIF date format: "YYYY:MM:DD HH:MM:SS" (some cameras insert multiple spaces)
+        const parts = data.date.trim().split(/\s+/);
         const datePart = parts[0]?.replace(/:/g, '-');
-        const d = new Date(datePart + (parts[1] ? 'T' + parts[1] : ''));
+        const d = new Date(datePart + (parts[1] ? 'T' + parts[1] : 'T00:00:00'));
         if (!isNaN(d)) rows.push(['Taken', d.toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })]);
     }
     if (data.camera) rows.push(['Camera', data.camera]);
@@ -674,7 +691,7 @@ function renderLightboxExif(img, debounce = false) {
         const controller = new AbortController();
         exifController = controller;
         try {
-            const res = await fetch(`/api/exif/${encodeURIComponent(filename)}${versionQuery}`, { signal: controller.signal });
+            const res = await fetch(`/api/exif/${encodePath(filename)}${versionQuery}`, { signal: controller.signal });
             if (!res.ok || isStale()) return;
             const data = await res.json();
             if (isStale()) return;
@@ -1013,22 +1030,26 @@ function startBrowse() {
 
 /** Make the file `dir` steps away the shown one, its neighbour (now in the middle) standing in until it is up. */
 function handOver(dir) {
+    if (State.filteredImages.length <= 1) { cancelDrag(); return; }
     dropArriving();
-    arriving = drag.peeks.get(dir);
+    arriving = drag.peeks.get(dir) || null;
     drag.peeks.delete(dir);
     const glow = drag.glows.get(dir);
     drag.glows.delete(dir);
-    Elements.lightboxImage.style.visibility = 'hidden';
+    if (arriving) Elements.lightboxImage.style.visibility = 'hidden';
     cancelDrag();
     // and the room takes the new file's glow, with the copy that faded in on top until it can draw
-    const ambient = Elements.lightboxAmbient;
-    ambient.style.transition = 'none';
-    ambient.style.setProperty('--under', 1);
-    ambient.src = glow.getAttribute('src'); // as showAmbient() will compare it
-    ambient.decode().catch(() => {}).then(() => requestAnimationFrame(() => {
-        glow.remove();
-        if (!drag) restoreAmbient(); // a new drag sets the room's glow itself
-    }));
+    if (glow) {
+        const version = shownVersion;
+        const ambient = Elements.lightboxAmbient;
+        ambient.style.transition = 'none';
+        ambient.style.setProperty('--under', 1);
+        ambient.src = glow.getAttribute('src'); // as showAmbient() will compare it
+        ambient.decode().catch(() => {}).then(() => requestAnimationFrame(() => {
+            glow.remove();
+            if (!drag && version === shownVersion && Elements.lightbox.classList.contains('active')) restoreAmbient();
+        }));
+    }
     navigateImage(dir);
 }
 
@@ -1096,8 +1117,8 @@ export function pickReplacement(filename) {
 export function initLightbox() {
     setLightboxFavoriteState(false);
 
-    Elements.closeLightboxBtn.addEventListener('click', closeLightbox);
-    Elements.lightboxBackBtn.addEventListener('click', closeLightbox);
+    Elements.closeLightboxBtn.addEventListener('click', () => closeLightbox());
+    Elements.lightboxBackBtn.addEventListener('click', () => closeLightbox());
     Elements.lightboxStrip.addEventListener('click', (e) => {
         const button = e.target.closest('button');
         if (!button || button.hasAttribute('aria-current')) return;
@@ -1179,7 +1200,7 @@ export function initLightbox() {
 
     Elements.lightboxContent.addEventListener('mousedown', (e) => {
         pannedWithMouse = false; // on every press: a pan let go outside the picture area got no click to clear it
-        if (State.zoom.scale <= 1) return;
+        if (State.zoom.scale <= 1 || e.target.closest('button, a, video, #lightboxStrip')) return;
         State.zoom.isDragging = true;
         State.zoom.startX = e.clientX - State.zoom.translateX;
         State.zoom.startY = e.clientY - State.zoom.translateY;
@@ -1203,6 +1224,7 @@ export function initLightbox() {
 
     // Touch support for panning & pinch-to-zoom
     Elements.lightboxContent.addEventListener('touchstart', (e) => {
+        if (e.target.closest('button, a, video, #lightboxStrip')) return;
         if (e.touches.length === 1 && drag?.frame && drag.mode === 'browse') {
             takeOver(e.touches[0], e.timeStamp);
             return;
@@ -1219,6 +1241,7 @@ export function initLightbox() {
                 Elements.lightboxImage.classList.add('dragging');
             }
         } else if (e.touches.length === 2) {
+            if (Elements.lightboxImage.style.display === 'none') return; // videos do not pinch-zoom
             cancelDrag(); // a pinch is not a swipe
             tapStart = lastTap = null; // nor a tap
             State.zoom.isDragging = false;
@@ -1255,7 +1278,7 @@ export function initLightbox() {
             State.zoom.translateX = e.touches[0].clientX - State.zoom.startX;
             State.zoom.translateY = e.touches[0].clientY - State.zoom.startY;
             updateTransform();
-        } else if (e.touches.length === 2) {
+        } else if (e.touches.length === 2 && Elements.lightboxImage.style.display !== 'none') {
             Elements.lightboxImage.classList.add('zooming');
             const dist = Math.hypot(
                 e.touches[0].clientX - e.touches[1].clientX,

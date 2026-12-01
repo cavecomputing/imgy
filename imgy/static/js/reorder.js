@@ -18,6 +18,21 @@ const PLACEABLE = ':is(.image-card, .image-group):not(.drag-ghost)';
 
 let press = null; // a pointer is down on a card or group and may become a drag
 let drag = null;  // a card or group is being moved
+let swallowTimer = 0;
+
+function addSwallowClick() {
+    clearTimeout(swallowTimer);
+    swallowTimer = 0;
+    window.addEventListener('click', swallowClick, true);
+}
+
+function removeSwallowClickSoon() {
+    clearTimeout(swallowTimer);
+    swallowTimer = setTimeout(() => {
+        swallowTimer = 0;
+        window.removeEventListener('click', swallowClick, true);
+    }, 100);
+}
 
 const placeable = (container) => [...container.children].filter(el => el.matches(PLACEABLE));
 const prefersReducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -48,12 +63,19 @@ function slide(items, move) {
 
 /** Let the ghost land in the dashed slot, then swap it for the real card. */
 function settle(ghost, item, slot) {
-    const done = () => { ghost.remove(); item.classList.remove('drag-slot'); };
-    if (prefersReducedMotion()) return done();
-    ghost.animate({
+    let finished = false;
+    const done = () => {
+        if (finished) return;
+        finished = true;
+        ghost.remove();
+        if (drag?.item !== item) item.classList.remove('drag-slot');
+    };
+    if (prefersReducedMotion() || !slot) return done();
+    const anim = ghost.animate({
         translate: [ghost.style.translate, `${slot.left - scrollX}px ${slot.top - scrollY}px`],
         scale: [1.03, 1],
-    }, { duration: 180, easing: 'ease-out', fill: 'forwards' }).onfinish = done;
+    }, { duration: 180, easing: 'ease-out', fill: 'forwards' });
+    anim.finished.then(done, done);
 }
 
 /** The middle of the floating copy in window coordinates. The item goes to the open place nearest to it. */
@@ -80,6 +102,7 @@ function copyLeftSlot({ x, y }) {
 function placeSlot(aim) {
     const { item, container } = drag;
     const others = placeable(container).filter(el => el !== item);
+    if (!others.length) return;
     container.style.minHeight = `${container.offsetHeight}px`; // so moving the slot can't shrink the page under the scroll position
     others.at(-1).after(item);
     syncGridOrder();
@@ -137,11 +160,17 @@ function begin() {
     const container = item.parentElement;
     const items = container ? placeable(container) : [];
     if (items.length < 2) return endPress();
+    try {
+        Elements.imageGrid.setPointerCapture(press.id);
+    } catch {
+        return endPress();
+    }
     clearTimeout(press.timer);
     press.began = true;
     clearCardFocus();
     getSelection().removeAllRanges();
 
+    item.classList.remove('drag-slot'); // in case a previous settle() is still finishing
     const rect = item.getBoundingClientRect();
     const ghost = item.cloneNode(true);
     ghost.classList.add('drag-ghost');
@@ -150,7 +179,9 @@ function begin() {
     drag = {
         item, container, ghost, items,
         startItems: items,
-        prev: item.previousElementSibling, // where Esc puts it back; the next sibling would be null for the last card, and cards may be drawn after it mid-drag
+        // Keep both neighbours: if prev is null (first mounted virtual block), next still anchors Esc after scrolling up.
+        prev: item.previousElementSibling,
+        next: item.nextElementSibling,
         layout: items.map(el => pageBox(el, el.getBoundingClientRect())),
         width: rect.width,
         height: rect.height,
@@ -162,9 +193,8 @@ function begin() {
     container.append(ghost);
     item.classList.add('drag-slot');
     document.body.classList.add('is-reordering');
-    Elements.imageGrid.setPointerCapture(press.id);
     window.addEventListener('keydown', onKey, true);
-    window.addEventListener('click', swallowClick, true);
+    addSwallowClick();
     if (!prefersReducedMotion()) ghost.animate({ scale: [1, 1.03] }, { duration: 120, easing: 'ease-out' });
     drag.frame = requestAnimationFrame(tick);
 }
@@ -172,16 +202,25 @@ function begin() {
 /** Drop the item where its slot is, or put it back where it started when `cancelled`. */
 function end(cancelled) {
     if (!drag) return;
-    const { item, container, ghost, startItems, prev } = drag;
+    const { item, container, ghost, startItems, prev, next } = drag;
     cancelAnimationFrame(drag.frame);
     window.removeEventListener('keydown', onKey, true);
     document.body.classList.remove('is-reordering');
-    if (!cancelled && item.isConnected && copyLeftSlot(copyCenter())) moveSlot(copyCenter()); // released within the pause
+    if (!cancelled && item.isConnected && press && copyLeftSlot(copyCenter())) moveSlot(copyCenter()); // released within the pause
     // Cards drawn mid-drag (scrolling brings them into the page) are not a move
     const moved = !cancelled && drag.items.filter(el => startItems.includes(el)).some((el, i) => el !== startItems[i]);
     let layout = drag.layout;
-    if (cancelled && item.isConnected) layout = slide(drag.items, () => { prev ? prev.after(item) : container.prepend(item); syncGridOrder(); });
+    if (cancelled && item.isConnected) {
+        layout = slide(drag.items, () => {
+            if (prev?.isConnected && prev.parentElement === container) prev.after(item);
+            else if (next?.isConnected && next.parentElement === container) next.before(item);
+            else container.prepend(item);
+            syncGridOrder();
+        });
+    }
     drag = null;
+    if (cancelled && press) endPress();
+    else removeSwallowClickSoon();
     if (!item.isConnected) return ghost.remove();
     settle(ghost, item, layout.find(box => box.el === item));
     if (!moved) return;
@@ -198,11 +237,12 @@ function onKey(e) {
 const swallowClick = (e) => { e.stopPropagation(); e.preventDefault(); };
 
 function endPress() {
+    if (!press) return;
     clearTimeout(press.timer);
     window.removeEventListener('pointermove', onPointerMove);
     window.removeEventListener('pointerup', onPointerEnd);
     window.removeEventListener('pointercancel', onPointerEnd);
-    setTimeout(() => window.removeEventListener('click', swallowClick, true), 100);
+    removeSwallowClickSoon();
     press = null;
 }
 
@@ -213,7 +253,7 @@ function endPress() {
 function onHold() {
     if (!isPhoneLayout() || !press.item.matches('.image-card')) return begin();
     press.menu = true;
-    window.addEventListener('click', swallowClick, true); // lifting the finger is not a tap on the menu
+    addSwallowClick(); // lifting the finger is not a tap on the menu
     openCardMenu(press.item);
 }
 

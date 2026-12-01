@@ -9,7 +9,7 @@ import { renderImageGrid } from './grid.js';
 import { updateSelectionBar } from './selection.js';
 import { renderFilterBarTags } from './filters.js';
 import { syncBulkFlyupSelection } from './flyup.js';
-import { updateLightboxContent } from './lightbox.js';
+import { closeLightbox, updateLightboxContent } from './lightbox.js';
 import { saveSetting } from './settings.js';
 import { setTrashCount } from './trash.js';
 
@@ -20,10 +20,14 @@ export async function reloadDataPreservingScroll() {
 }
 
 let loadDataController = null;
+let loadDataExplicit = false;
 let lastListing = '';
 
 export function abortLoadData() {
-    if (loadDataController) loadDataController.abort();
+    const controller = loadDataController;
+    loadDataController = null;
+    loadDataExplicit = false;
+    if (controller) controller.abort();
 }
 
 /**
@@ -32,10 +36,12 @@ export function abortLoadData() {
  * asked for leaves a rename in progress, or an open tag editor, alone.
  */
 export async function loadData(ready, { onlyIfChanged = false } = {}) {
-    // Abort any in-flight loadData request
+    // Don't let an opportunistic background check (focus/visibilitychange) abort an explicit reload
+    if (onlyIfChanged && loadDataController && loadDataExplicit) return;
     if (loadDataController) loadDataController.abort();
     const controller = new AbortController();
     loadDataController = controller;
+    loadDataExplicit = !onlyIfChanged;
 
     const timeoutId = setTimeout(() => controller.abort(), CONFIG.LOAD_DATA_TIMEOUT_MS);
 
@@ -60,8 +66,6 @@ export async function loadData(ready, { onlyIfChanged = false } = {}) {
         // A file loaded again keeps its object, updated, so the grid can tell its card is still there
         const images = imagesResp.images.map(img => Object.assign(State.imagesByFilename.get(img.filename) ?? img, img));
         const lightboxOpen = Elements.lightbox.classList.contains('active');
-        const shownBefore = lightboxOpen && getCurrentLightboxImage()?.filename;
-        const indexBefore = State.currentImageIndex;
         setTrashCount(imagesResp.trash_count);
         State.filenameToGroup = {};
         State.groupSizes = {};
@@ -77,13 +81,16 @@ export async function loadData(ready, { onlyIfChanged = false } = {}) {
             incrementTagCount(t);
         }));
         applyFilters();
-        // The viewer's file may be gone, or have moved to another place in the list
-        if (lightboxOpen && (getCurrentLightboxImage()?.filename !== shownBefore || State.currentImageIndex !== indexBefore)) updateLightboxContent();
+        // Close the viewer if the filtered list is now empty; otherwise refresh it for metadata/file changes
+        if (lightboxOpen) {
+            if (!State.filteredImages.length) closeLightbox();
+            else updateLightboxContent();
+        }
 
         renderFilterBarTags();
     } catch (err) {
         if (err.name === 'AbortError') {
-            // Distinguish timeout from superseded-by-newer-call
+            // Distinguish timeout from superseded-by-newer-call or beforeunload
             if (loadDataController === controller) {
                 showError('Loading timed out — try refreshing the page.');
             }
@@ -92,8 +99,11 @@ export async function loadData(ready, { onlyIfChanged = false } = {}) {
         throw err;
     } finally {
         clearTimeout(timeoutId);
-        // Only hide loading if this is still the active request
-        if (loadDataController === controller) hideLoading();
+        if (loadDataController === controller) {
+            loadDataController = null;
+            loadDataExplicit = false;
+        }
+        if (!onlyIfChanged) hideLoading();
     }
 }
 
@@ -122,7 +132,9 @@ function sortForDisplay(images) {
  * keep their places, and the drawn ones refill the places they held. The grid already shows
  * this order, so nothing is redrawn.
  */
-export async function saveImageOrder(shown) {
+let reorderChain = Promise.resolve();
+
+export function saveImageOrder(shown) {
     const order = sortForDisplay(State.images.slice()).map(img => img.filename);
     const visible = new Set(shown);
     const places = order.flatMap((filename, i) => visible.has(filename) ? [i] : []);
@@ -133,11 +145,15 @@ export async function saveImageOrder(shown) {
         saveSetting('galleryOrder', 'custom');
         showToast('Gallery order is now Custom. Change it in Settings › Appearance.');
     }
-    try {
-        await api.post('/api/images/reorder', { filenames: order });
-    } catch {
-        await reloadDataPreservingScroll(); // the error banner says what failed; show what the server kept
-    }
+    // Serialize reorder POSTs so rapid drags cannot land out of order on the server
+    reorderChain = reorderChain.then(async () => {
+        try {
+            await api.post('/api/images/reorder', { filenames: order });
+        } catch {
+            await reloadDataPreservingScroll(); // the error banner says what failed; show what the server kept
+        }
+    });
+    return reorderChain;
 }
 
 export function applyFilters() {

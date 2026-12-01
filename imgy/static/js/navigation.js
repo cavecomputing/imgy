@@ -26,9 +26,9 @@ function findNearestVisibleCard() {
 function focusIndex(index, { scroll = true } = {}) {
     clearCardFocus();
     State.focusedCardIndex = index;
-    State.cardFocusActive = true;
     const card = getFocusedCard();
     if (!card) return;
+    State.cardFocusActive = true;
     card.classList.add('keyboard-focused');
     if (scroll) {
         card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
@@ -296,7 +296,7 @@ export function navigateGrid(direction) {
     }
 
     if (direction === 'down' && State.focusedCardIndex >= 0 && State.filteredImages.length) {
-        ensureRendered(Math.min(State.focusedCardIndex + 24, State.filteredImages.length - 1));
+        ensureRendered(Math.min(State.focusedCardIndex + 60, State.filteredImages.length - 1));
     }
 
     const target = findAdjacentBlock(group || currentCard, currentCard, direction);

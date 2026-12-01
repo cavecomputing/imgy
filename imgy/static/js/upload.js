@@ -24,6 +24,7 @@ function uploadFileXHR(file, onProgress) {
             }
         });
         xhr.addEventListener('error', () => reject(new Error('Network error')));
+        xhr.addEventListener('abort', () => reject(new Error('Upload aborted')));
         const fd = new FormData();
         fd.append('images', file);
         xhr.send(fd);
@@ -32,6 +33,7 @@ function uploadFileXHR(file, onProgress) {
 
 let uploadQueue = Promise.resolve();
 let hideProgressTimer = null;
+let uploadActive = false;
 
 /** Uploads run one after another, so a second drop waits instead of sharing the first one's progress bar. */
 function uploadFiles(files) {
@@ -61,7 +63,11 @@ async function runUpload(files) {
     let failCount = 0;
     const skippedServer = [];
 
+    uploadActive = true;
     clearTimeout(hideProgressTimer);
+    delete Elements.uploadProgress.dataset.download;
+    Elements.uploadProgressCancel.classList.add('hidden');
+    Elements.uploadProgressMeta.classList.add('hidden');
     Elements.uploadProgressBar.style.width = '0%';
     Elements.uploadProgressText.textContent = `Uploading 1 of ${files.length}…`;
     Elements.uploadProgress.classList.remove('hidden');
@@ -106,13 +112,18 @@ async function runUpload(files) {
     try {
         await loadData();
     } finally {
-        hideProgressTimer = setTimeout(() => Elements.uploadProgress.classList.add('hidden'), 1500);
+        uploadActive = false;
+        hideProgressTimer = setTimeout(() => {
+            if (!Elements.uploadProgress.dataset.download) Elements.uploadProgress.classList.add('hidden');
+        }, 1500);
+        if (watchedDownloads.size) pollDownloads();
     }
 }
 
 const DOWNLOAD_ACTIVE = new Set(['starting', 'downloading', 'processing']);
 const watchedDownloads = new Set(); // seen running on this page, so it reports how each one ends once
 let downloadPollTimer = null;
+let downloadPollSeq = 0;
 
 /** Ask the server to fetch the image or video at url; progress shows in the upload panel. */
 export async function startDownload(url, tags = []) {
@@ -122,23 +133,36 @@ export async function startDownload(url, tags = []) {
 }
 
 /** Show the running downloads and report the ones that ended, every second while any run. */
-async function pollDownloads() {
+async function pollDownloads(backoffMs = 1000) {
+    const seq = ++downloadPollSeq;
     clearTimeout(downloadPollTimer);
-    const { downloads } = await api.get('/api/downloads');
-    const running = downloads.filter(d => DOWNLOAD_ACTIVE.has(d.status));
-    let added = false;
-    for (const d of downloads) {
-        if (DOWNLOAD_ACTIVE.has(d.status)) { watchedDownloads.add(d.id); continue; }
-        if (!watchedDownloads.delete(d.id)) continue;
-        if (d.status === 'done') { added = true; showToast(`Downloaded ${d.filename}`); }
-        if (d.status === 'failed') showError(`Couldn't download from ${d.site}: ${d.error}`);
+    downloadPollTimer = null;
+    try {
+        const { downloads } = await api.get('/api/downloads');
+        if (seq !== downloadPollSeq) return;
+        const running = downloads.filter(d => DOWNLOAD_ACTIVE.has(d.status));
+        let added = false;
+        for (const d of downloads) {
+            if (DOWNLOAD_ACTIVE.has(d.status)) { watchedDownloads.add(d.id); continue; }
+            if (!watchedDownloads.delete(d.id)) continue;
+            if (d.status === 'done') { added = true; showToast(`Downloaded ${d.filename}`); }
+            if (d.status === 'failed') showError(`Couldn't download from ${d.site}: ${d.error}`);
+        }
+        showDownloadProgress(running);
+        if (added) await loadData().catch(() => {});
+        if (seq === downloadPollSeq && (running.length || watchedDownloads.size)) {
+            downloadPollTimer = setTimeout(() => pollDownloads(1000), 1000);
+        }
+    } catch {
+        if (seq === downloadPollSeq && (watchedDownloads.size || Elements.uploadProgress.dataset.download)) {
+            const nextDelay = Math.min(backoffMs * 2, 10000);
+            downloadPollTimer = setTimeout(() => pollDownloads(nextDelay), nextDelay);
+        }
     }
-    showDownloadProgress(running);
-    if (added) await loadData();
-    if (running.length) downloadPollTimer = setTimeout(pollDownloads, 1000);
 }
 
 function showDownloadProgress(running) {
+    if (uploadActive) return;
     const panel = Elements.uploadProgress;
     if (!running.length) {
         if (panel.dataset.download) { panel.classList.add('hidden'); delete panel.dataset.download; }
@@ -146,6 +170,7 @@ function showDownloadProgress(running) {
         Elements.uploadProgressMeta.classList.add('hidden');
         return;
     }
+    clearTimeout(hideProgressTimer);
     const d = running[0];
     const pct = d.status === 'processing' ? 100 : d.total ? Math.min(100, (d.downloaded / d.total) * 100) : 0;
     const step = d.status === 'starting' ? 'looking up the link'
@@ -164,16 +189,25 @@ function showDownloadProgress(running) {
 
 export function initUpload() {
     // Downloads started on another device or before a reload keep running on the server
-    pollDownloads().catch(() => {});
+    pollDownloads();
     Elements.uploadProgressCancel.addEventListener('click', async (e) => {
-        e.currentTarget.blur();
-        await api.delete(`/api/downloads/${Elements.uploadProgressCancel.dataset.id}`);
-        showToast('Download cancelled');
-        await pollDownloads();
+        const btn = e.currentTarget;
+        btn.blur();
+        if (btn.disabled || !btn.dataset.id) return;
+        btn.disabled = true;
+        try {
+            await api.delete(`/api/downloads/${btn.dataset.id}`);
+            watchedDownloads.delete(btn.dataset.id);
+            showToast('Download cancelled');
+            await pollDownloads();
+        } finally {
+            btn.disabled = false;
+        }
     });
 
-    // Paste a link anywhere outside a text field to put it in the filter bar, which says what Enter will do
+    // Paste a link anywhere outside a text field or open viewer to put it in the filter bar
     document.addEventListener('paste', (e) => {
+        if (Elements.lightbox.classList.contains('active')) return;
         if (e.target.closest?.('input, textarea, [contenteditable], dialog')) return;
         const text = e.clipboardData.getData('text/plain').trim();
         if (!/^https?:\/\/\S+$/i.test(text)) return;
@@ -189,7 +223,7 @@ export function initUpload() {
         history.replaceState(null, '', '/');
         if (shared === '0') showError('Could not add the shared files');
         else if (shared === 'link') showToast('Downloading the shared link');
-        else showToast(`Uploaded ${formatCount(Number(shared), 'file')}`);
+        else if (/^\d+$/.test(shared)) showToast(`Uploaded ${formatCount(Number(shared), 'file')}`);
     }
 
     Elements.uploadBtn.addEventListener('click', () => Elements.imageInput.click());

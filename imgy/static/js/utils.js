@@ -5,14 +5,14 @@ const UPLOAD_EXTENSIONS = new Set([
 ]);
 
 export function isUploadableFile(f) {
-    const ext = f.name.split('.').pop()?.toLowerCase();
-    return ext && UPLOAD_EXTENSIONS.has(ext);
+    const ext = getExtension(f?.name || '').slice(1).toLowerCase();
+    return Boolean(ext && UPLOAD_EXTENSIONS.has(ext));
 }
 
 export function formatFileSize(bytes) {
     if (!bytes) return '';
-    const units = ['B', 'KB', 'MB', 'GB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(1024));
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
     return (bytes / Math.pow(1024, i)).toFixed(i > 0 ? 1 : 0) + ' ' + units[i];
 }
 
@@ -71,7 +71,10 @@ export function esc(str) {
 
 const VIDEO_EXTENSIONS = new Set(['.mp4', '.webm', '.mov', '.mkv', '.avi', '.m4v']);
 
+export function encodePath(path) {
+    return String(path).split('/').map(encodeURIComponent).join('/');
+}
+
 export function isVideo(filename) {
-    const ext = '.' + filename.split('.').pop().toLowerCase();
-    return VIDEO_EXTENSIONS.has(ext);
+    return VIDEO_EXTENSIONS.has(getExtension(filename).toLowerCase());
 }

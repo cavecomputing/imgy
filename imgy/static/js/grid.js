@@ -34,7 +34,7 @@ let heldCard = null;        // the card the card menu is open for
 // Thumbnails drawn lately or coming up next, oldest first, each held by an Image. The browser
 // forgets a picture once no element shows it, so without this a card taken out of the page and
 // drawn again (scrolling back) would load and decode its thumbnail again over a blank box.
-const THUMBNAIL_POOL = 600;
+const THUMBNAIL_POOL = window.matchMedia('(pointer: coarse)').matches ? 150 : 600;
 const thumbnailPool = new Map();
 
 /** Load a thumbnail and keep it in memory, or make one already kept the most recent. */
@@ -47,7 +47,17 @@ function holdThumbnail(url) {
         image.decode().catch(() => {}); // a broken thumbnail is the card's to show
     }
     thumbnailPool.set(url, image);
-    if (thumbnailPool.size > THUMBNAIL_POOL) thumbnailPool.delete(thumbnailPool.keys().next().value);
+    if (thumbnailPool.size > THUMBNAIL_POOL) {
+        const oldestKey = thumbnailPool.keys().next().value;
+        const oldest = thumbnailPool.get(oldestKey);
+        if (oldest) oldest.src = '';
+        thumbnailPool.delete(oldestKey);
+    }
+}
+
+function clearThumbnailPool() {
+    for (const img of thumbnailPool.values()) img.src = '';
+    thumbnailPool.clear();
 }
 const blockKey = (block) => block.files.map(img => img.thumbnail_url).join('\n');
 const cardsOf = (el) => el.matches('.image-card') ? [el] : [...el.querySelectorAll('.image-card')];
@@ -115,9 +125,16 @@ function createGroupContainer(groupId, members, firstIndex) {
     `;
     header.querySelector('.image-group-ungroup').addEventListener('click', async (e) => {
         e.stopPropagation();
-        await api.delete(`/api/groups/${encodeURIComponent(groupId)}`);
-        showToast('Group removed');
-        await reloadDataPreservingScroll();
+        const btn = e.currentTarget;
+        if (btn.disabled) return;
+        btn.disabled = true;
+        try {
+            await api.delete(`/api/groups/${encodeURIComponent(groupEl.dataset.groupId)}`);
+            showToast('Group removed');
+            await reloadDataPreservingScroll();
+        } catch {
+            btn.disabled = false;
+        }
     });
     groupEl.appendChild(header);
 
@@ -245,16 +262,33 @@ function remeasureSoon(el) {
 export function resizeAllMasonryItems() {
     const tracks = window.getComputedStyle(Elements.imageGrid).gridTemplateColumns;
     if (tracks === columnTracks) return;
+    const prevColWidth = parseFloat(columnTracks) || 0;
     columnTracks = tracks;
+    const nextColWidth = parseFloat(tracks) || 0;
     heights.clear();
     if (!blocks.length) return;
-    // Measured in the first column, which every block fits: a column past the new last one has no width
-    blocks.forEach(block => { block.col = 0; if (block.el) placeElement(block); });
-    const fresh = blocks.filter(block => !block.el);
-    Elements.imageGrid.append(...fresh.map(createBlock));
-    const sizes = blocks.map(block => outerHeight(block.el));
-    blocks.forEach((block, i) => { block.height = sizes[i]; heights.set(blockKey(block), sizes[i]); });
-    fresh.forEach(block => { block.el.remove(); block.el = null; }); // updateWindow() puts back those near the window, in order
+    // Measure mounted blocks in column 0; estimate unmounted blocks by aspect ratio / column scale
+    // so resizing a deep gallery doesn't mount and decode thousands of off-screen thumbnails.
+    const mounted = blocks.filter(block => block.el);
+    mounted.forEach(block => { block.col = 0; placeElement(block); });
+    const sizes = mounted.map(block => outerHeight(block.el));
+    const sampleGap = mounted.find(b => b.files.length === 1)?.el
+        ? (parseFloat(window.getComputedStyle(mounted.find(b => b.files.length === 1).el).marginBottom) || 0)
+        : 12;
+    mounted.forEach((block, i) => {
+        block.height = sizes[i];
+        heights.set(blockKey(block), sizes[i]);
+    });
+    const ratio = prevColWidth > 0 && nextColWidth > 0 ? nextColWidth / prevColWidth : 1;
+    for (const block of blocks) {
+        if (block.el) continue;
+        const [img] = block.files;
+        if (block.files.length === 1 && img.width && img.height && nextColWidth > 0) {
+            block.height = nextColWidth * (img.height / img.width) + sampleGap;
+        } else if (block.height) {
+            block.height *= ratio;
+        }
+    }
     layoutBlocks();
     updateWindow();
 }
@@ -274,6 +308,7 @@ export function syncGridOrder() {
     const order = [...Elements.imageGrid.children].map(el => el.block).filter(Boolean);
     let i = 0;
     blocks = blocks.map(block => block.el ? order[i++] : block);
+    renumberCards();
     layoutBlocks();
 }
 
@@ -437,19 +472,41 @@ function updateInPlace() {
         kept.add(old);
         return old;
     });
-    before.forEach(block => { if (!kept.has(block)) block.el?.remove(); });
+    before.forEach(block => {
+        if (!kept.has(block)) {
+            block.el?.remove();
+            block.el = null;
+        }
+    });
     renderedCount = nextEnd;
     renumberCards();
     for (const block of blocks) {
         if (!block.el) continue;
+        if (block.files.length > 1) {
+            block.el.dataset.groupId = State.filenameToGroup[block.files[0].filename] || '';
+        }
         cardsOf(block.el).forEach((card, i) => {
             const img = block.files[i];
             card.classList.toggle('is-fav', !!img.is_favorite);
+            card.classList.toggle('selected', State.selectedImages.has(img.filename));
             card.querySelector('.star-btn').setAttribute('aria-pressed', img.is_favorite ? 'true' : 'false');
-            const thumb = card.querySelector('.card-media img');
+            const media = card.querySelector('.card-media');
+            const playBadge = media.querySelector('.card-play');
+            const video = isVideo(img.filename);
+            if (video && !playBadge) {
+                const span = document.createElement('span');
+                span.className = 'card-play';
+                span.innerHTML = `${icon('play', 'i')}${esc(getExtension(img.filename).slice(1).toUpperCase())}`;
+                media.querySelector('img').after(span);
+            } else if (!video && playBadge) {
+                playBadge.remove();
+            }
+            const thumb = media.querySelector('img');
             if (thumb.getAttribute('src') === img.thumbnail_url) return;
             thumb.src = img.thumbnail_url;
+            holdThumbnail(img.thumbnail_url);
             if (img.width && img.height) Object.assign(thumb, { width: img.width, height: img.height });
+            else { thumb.removeAttribute('width'); thumb.removeAttribute('height'); }
         });
     }
     const added = blocks.filter(block => !kept.has(block));
@@ -533,13 +590,14 @@ async function handleCardClick(e, img, card) {
  */
 export function openCardMenu(card) {
     const img = State.imagesByFilename.get(card.dataset.filename);
+    if (!img) return;
     const menu = Elements.cardMenu;
     const [held, list] = menu.children;
     const picture = card.getBoundingClientRect(); // the card, since the picture in it shrinks while pressed
     heldCard = card;
     held.src = card.querySelector('img').src;
     Object.assign(held.style, { left: `${picture.left}px`, top: `${picture.top}px`, width: `${picture.width}px`, height: `${picture.height}px` });
-    list.querySelector('[data-action="favorite"]').setAttribute('aria-pressed', img.is_favorite);
+    list.querySelector('[data-action="favorite"]').setAttribute('aria-pressed', img.is_favorite ? 'true' : 'false');
     Object.assign(list.querySelector('a'), { href: img.url, download: getDisplayFilename(img.filename) });
     menu.showPopover();
 
@@ -561,9 +619,9 @@ export function openCardMenu(card) {
 const cardMenuActions = {
     favorite: async (img) => updateLocalState(img.filename, { is_favorite: await toggleFavorite(img.filename) }),
     tags: openGalleryTagFlyup,
-    select: (img) => {
+    select: (img, card) => {
         if (!State.selectionMode) toggleSelectionMode();
-        toggleImageSelection(img.filename, heldCard);
+        toggleImageSelection(img.filename, card?.isConnected ? card : null);
     },
     replace: (img) => pickReplacement(img.filename),
     trash: (img) => deleteImage(State.filteredImages.indexOf(img)),
@@ -571,12 +629,20 @@ const cardMenuActions = {
 };
 
 export function initGrid() {
+    // Release decoded thumbnails when backgrounded to avoid mobile memory pressure
+    document.addEventListener('visibilitychange', () => { if (document.hidden) clearThumbnailPool(); });
+
     // A tap anywhere closes the card menu; one on a row also does what the row says (Save is a link)
     Elements.cardMenu.addEventListener('click', (e) => {
+        const card = heldCard;
+        heldCard = null;
         Elements.cardMenu.hidePopover();
         const action = cardMenuActions[e.target.closest('[data-action]')?.dataset.action];
-        const img = State.imagesByFilename.get(heldCard.dataset.filename);
-        if (action && img) action(img);
+        const img = card ? State.imagesByFilename.get(card.dataset.filename) : null;
+        if (action && img) Promise.resolve(action(img, card)).catch(() => {});
+    });
+    Elements.cardMenu.addEventListener('toggle', (e) => {
+        if (e.newState === 'closed') heldCard = null;
     });
     // A finger held on the menu would open the browser's own menu for the picture or the link
     Elements.cardMenu.addEventListener('contextmenu', (e) => e.preventDefault());

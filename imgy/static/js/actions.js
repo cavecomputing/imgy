@@ -1,7 +1,7 @@
 /** Single-file actions: favorite, tag, untag, replace, and move to trash. */
 import { decrementTagCount, getCurrentLightboxImage, incrementTagCount, LlmQueue, State } from './state.js';
 import { Elements } from './dom.js';
-import { getDisplayFilename, getExtension, getImageBaseName } from './utils.js';
+import { encodePath, esc, getDisplayFilename, getExtension, getImageBaseName, isVideo } from './utils.js';
 import { showToast, withLoading } from './ui.js';
 import { api } from './api.js';
 import { applyFilters } from './data.js';
@@ -45,11 +45,9 @@ export function applyRenameLocally(oldFilename, data) {
         const ext = card.querySelector('.card-ext');
         if (ext) ext.textContent = getExtension(newFilename);
         const img = card.querySelector('.card-media img');
-        if (img) img.alt = newBaseName;
-        const link = card.querySelector('a[download]');
-        if (link) {
-            link.href = data.url;
-            link.download = getDisplayFilename(newFilename);
+        if (img) {
+            img.alt = newBaseName;
+            if (data.thumbnail_url) img.src = data.thumbnail_url;
         }
     }
 
@@ -141,9 +139,26 @@ export async function replaceImage(filename, file) {
         const data = await api.postForm('/api/images/replace', form);
         applyRenameLocally(filename, data);
         const item = State.imagesByFilename.get(data.new_filename);
-        if (item) Object.assign(item, { width: data.width, height: data.height, size: data.size });
-        const thumb = document.querySelector(`.image-card[data-filename="${CSS.escape(data.new_filename)}"] .card-media img`);
-        if (thumb) Object.assign(thumb, { src: data.thumbnail_url, width: data.width, height: data.height });
+        if (item) Object.assign(item, { width: data.width, height: data.height, size: data.size, type: isVideo(data.new_filename) ? 'video' : 'image' });
+        const card = document.querySelector(`.image-card[data-filename="${CSS.escape(data.new_filename)}"]`);
+        if (card) {
+            const media = card.querySelector('.card-media');
+            const thumb = media.querySelector('img');
+            if (thumb) Object.assign(thumb, { src: data.thumbnail_url, width: data.width, height: data.height });
+            const playBadge = media.querySelector('.card-play');
+            const video = isVideo(data.new_filename);
+            if (video && !playBadge) {
+                const span = document.createElement('span');
+                span.className = 'card-play';
+                span.innerHTML = `<svg class="i" aria-hidden="true"><use href="#i-play"/></svg>${esc(getExtension(data.new_filename).slice(1).toUpperCase())}`;
+                thumb?.after(span);
+            } else if (!video && playBadge) {
+                playBadge.remove();
+            }
+        }
+        if (State.currentQuickTagImage?.filename === data.new_filename && !State.bulkTagFlyupMode) {
+            Elements.galleryTagThumb.src = data.thumbnail_url || data.url;
+        }
         if (Elements.lightbox.classList.contains('active') && getCurrentLightboxImage()?.filename === data.new_filename) {
             updateLightboxContent();
         }
@@ -156,7 +171,7 @@ export async function deleteImage(idx) {
     if (!img) return;
     const displayName = getDisplayFilename(img.filename);
     await withLoading(async () => {
-        await api.delete(`/api/images/${encodeURIComponent(img.filename)}`);
+        await api.delete(`/api/images/${encodePath(img.filename)}`);
         setTrashCount(State.trashCount + 1);
         State.imagesByFilename.delete(img.filename);
         const gid = State.filenameToGroup[img.filename];

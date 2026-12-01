@@ -3,6 +3,7 @@ import { CONFIG } from './config.js';
 import { LlmQueue } from './state.js';
 import { Elements } from './dom.js';
 
+let loadingCount = 0;
 let loadingTimer = null;
 let toastTimer = null;
 let errorTimer = null;
@@ -19,12 +20,17 @@ function setNotice(el, visible) {
 }
 
 export function showLoading() {
+    loadingCount++;
     if (LlmQueue.processing) return;
-    clearTimeout(loadingTimer);
-    loadingTimer = setTimeout(() => setNotice(Elements.loadingEl, true), CONFIG.LOADING_DELAY_MS);
+    if (loadingCount === 1) {
+        clearTimeout(loadingTimer);
+        loadingTimer = setTimeout(() => setNotice(Elements.loadingEl, true), CONFIG.LOADING_DELAY_MS);
+    }
 }
 
 export function hideLoading() {
+    loadingCount = Math.max(0, loadingCount - 1);
+    if (loadingCount > 0) return;
     clearTimeout(loadingTimer);
     setNotice(Elements.loadingEl, false);
 }

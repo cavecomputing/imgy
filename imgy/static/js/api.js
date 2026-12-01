@@ -7,11 +7,14 @@ import { showError } from './ui.js';
  */
 async function request(url, options = {}, read = response => response.json()) {
     try {
-        const response = await fetch(url, {
-            ...options,
-            headers: typeof options.body === 'string' ? { 'Content-Type': 'application/json' } : {}
-        });
-        if (response.status === 401) location.assign('/login'); // signed out, e.g. the password changed
+        const headers = typeof options.body === 'string'
+            ? { 'Content-Type': 'application/json', ...options.headers }
+            : { ...options.headers };
+        const response = await fetch(url, { ...options, headers });
+        if (response.status === 401) {
+            location.assign('/login'); // signed out, e.g. the password changed
+            return new Promise(() => {});
+        }
         if (!response.ok) {
             const errData = await response.json().catch(() => ({}));
             throw new Error(errData.error || `Error ${response.status}`);

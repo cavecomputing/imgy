@@ -2,7 +2,7 @@
 import { CONFIG } from './config.js';
 import { LlmQueue, State } from './state.js';
 import { Elements } from './dom.js';
-import { formatCount, getImageBaseName, isVideo } from './utils.js';
+import { encodePath, formatCount, getImageBaseName, isVideo } from './utils.js';
 import { showToast } from './ui.js';
 import { api } from './api.js';
 import { applyFilters } from './data.js';
@@ -25,14 +25,15 @@ async function llmProcessOne(img) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), CONFIG.LLM_TIMEOUT_MS);
     try {
-        const resp = await fetch(`/api/llm/analyze/${encodeURIComponent(img.filename)}`, {
+        const resp = await fetch(`/api/llm/analyze/${encodePath(img.filename)}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ api_url: settings.api_url, model: settings.model }),
             signal: controller.signal
         });
         clearTimeout(timeout);
-        const result = await resp.json();
+        if (resp.status === 401) { location.assign('/login'); return { success: false, error: 'Sign in first' }; }
+        const result = await resp.json().catch(() => ({}));
         if (!resp.ok) throw new Error(result.error || `Error ${resp.status}`);
 
         let currentFilename = img.filename;

@@ -5,7 +5,6 @@ import { formatCount } from './utils.js';
 import { setToggleButtonState, showError, showToast, withLoading } from './ui.js';
 import { api } from './api.js';
 import { applyFilters, reloadDataPreservingScroll } from './data.js';
-import { updateLocalState } from './actions.js';
 import { collectTagMutations } from './tags.js';
 import { closeGalleryTagFlyup, isGalleryTagFlyupOpen, openBulkTagFlyup } from './flyup.js';
 import { renderFilterBarTags } from './filters.js';
@@ -262,7 +261,15 @@ function downloadSelectedAsZip() {
         zipFrame = Object.assign(document.createElement('iframe'), { name: 'zipDownload', hidden: true });
         // A download leaves the frame empty; an error leaves its JSON in it
         zipFrame.addEventListener('load', () => {
-            try { showError(JSON.parse(zipFrame.contentDocument.body.textContent).error); } catch { /* empty */ }
+            try {
+                const body = zipFrame.contentDocument?.body?.textContent || '';
+                if (zipFrame.contentWindow?.location?.pathname === '/login') {
+                    location.assign('/login');
+                    return;
+                }
+                const parsed = JSON.parse(body);
+                if (parsed?.error) showError(parsed.error);
+            } catch { /* empty on normal download */ }
         });
         document.body.append(zipFrame);
     }
@@ -289,10 +296,19 @@ export async function bulkToggleFavorites() {
     const filenames = getSelectedFilenames();
     if (!filenames.length) return;
     const res = await api.post('/api/favorites/bulk-toggle', { filenames });
-    for (const [filename, isFav] of Object.entries(res.results || {})) {
-        updateLocalState(filename, { is_favorite: isFav });
+    const entries = Object.entries(res.results || {});
+    for (const [filename, isFav] of entries) {
+        const img = State.imagesByFilename.get(filename);
+        if (img) img.is_favorite = isFav;
+        const card = document.querySelector(`.image-card[data-filename="${CSS.escape(filename)}"]`);
+        if (card) {
+            card.classList.toggle('is-fav', isFav);
+            card.querySelector('.star-btn')?.setAttribute('aria-pressed', isFav ? 'true' : 'false');
+        }
     }
-    const favorited = Object.values(res.results || {}).filter(Boolean).length;
+    if (State.showFavoritesOnly) applyFilters();
+    else renderLibraryCount();
+    const favorited = entries.filter(([, isFav]) => isFav).length;
     showToast(favorited ? `Favorited ${formatCount(favorited, 'file')}` : `Unfavorited ${formatCount(filenames.length, 'file')}`);
 }
 

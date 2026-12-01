@@ -31,10 +31,16 @@ async function start() {
     const dataLoaded = loadData(settingsLoaded);
     await settingsLoaded;
     initLlmSettings();
-    await dataLoaded;
+    await dataLoaded.catch(() => {});
     // Files also arrive from outside (the browser extension, the share sheet, a copied folder),
-    // so look again whenever the page comes back in front.
-    const refresh = () => loadData(null, { onlyIfChanged: true });
+    // so look again whenever the page comes back in front (debounced so focus + visibilitychange don't double-fire).
+    let lastRefreshAt = 0;
+    const refresh = () => {
+        const now = performance.now();
+        if (now - lastRefreshAt < 250) return;
+        lastRefreshAt = now;
+        loadData(null, { onlyIfChanged: true }).catch(() => {});
+    };
     window.addEventListener('focus', refresh);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 }

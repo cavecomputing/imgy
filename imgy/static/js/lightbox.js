@@ -725,28 +725,43 @@ export function renderLightboxTagBar(tags, filename) {
     container.appendChild(add);
 }
 
+// The picture rests in the middle of the content box, which the padding pushes up (more room below,
+// for the filmstrip or the phone bar). A zoomed picture can pan until each edge reaches the edge of
+// the box it is clipped to, or, on phones, the top of the bar that stays over the bottom.
 function updateCachedDimensions() {
+    const content = Elements.lightboxContent;
+    const box = content.getBoundingClientRect();
+    const { paddingLeft, paddingRight, paddingTop, paddingBottom } = getComputedStyle(content);
+    const restX = box.left + (parseFloat(paddingLeft) + content.clientWidth - parseFloat(paddingRight)) / 2;
+    const restY = box.top + (parseFloat(paddingTop) + content.clientHeight - parseFloat(paddingBottom)) / 2;
+    const panel = document.querySelector('.lb-panel').getBoundingClientRect();
+    const barOver = panel.left < box.right && panel.right > box.left && panel.top < box.bottom;
     State.dimensions = {
         imgWidth: Elements.lightboxImage.offsetWidth,
         imgHeight: Elements.lightboxImage.offsetHeight,
-        contWidth: Elements.lightboxContent.offsetWidth,
-        contHeight: Elements.lightboxContent.offsetHeight
+        restX, restY,
+        left: box.left - restX,
+        right: box.right - restX,
+        top: box.top - restY,
+        bottom: (barOver ? Math.max(box.top, panel.top) : box.bottom) - restY
     };
+}
+
+// Where a pan may take the picture's centre: while it is bigger than the area, until an edge meets
+// the area's edge; while it is smaller, it stays put unless that leaves part of it outside.
+function clampPan(t, half, low, high) {
+    const min = high - half, max = low + half;
+    return min <= max ? Math.min(Math.max(t, min), max) : Math.min(Math.max(0, max), min);
 }
 
 // Core transform: clamp + apply. Call directly (from rAF) or via updateTransform().
 function applyTransform() {
     const { scale, translateX, translateY } = State.zoom;
-    let tx = translateX, ty = translateY;
-    const zoomedWidth = State.dimensions.imgWidth * scale;
-    const zoomedHeight = State.dimensions.imgHeight * scale;
-    if (scale <= 1) {
-        tx = 0; ty = 0;
-    } else {
-        const limX = Math.max(0, (zoomedWidth - State.dimensions.contWidth) / 2);
-        const limY = Math.max(0, (zoomedHeight - State.dimensions.contHeight) / 2);
-        tx = Math.max(Math.min(tx, limX), -limX);
-        ty = Math.max(Math.min(ty, limY), -limY);
+    const d = State.dimensions;
+    let tx = 0, ty = 0;
+    if (scale > 1) {
+        tx = clampPan(translateX, d.imgWidth * scale / 2, d.left, d.right);
+        ty = clampPan(translateY, d.imgHeight * scale / 2, d.top, d.bottom);
     }
     State.zoom.translateX = tx; State.zoom.translateY = ty;
     Elements.lightbox.classList.toggle('zoomed-view', scale > 1);
@@ -775,9 +790,8 @@ function zoomToward(newScale, focalX, focalY) {
     newScale = Math.min(Math.max(1, newScale), maxZoom());
     if (newScale === oldScale) return;
     if (newScale > 1) ensureFullResolution({ urgent: true });
-    const rect = Elements.lightboxContent.getBoundingClientRect();
-    const cx = focalX - rect.left - rect.width / 2;
-    const cy = focalY - rect.top - rect.height / 2;
+    const cx = focalX - State.dimensions.restX;
+    const cy = focalY - State.dimensions.restY;
     const ratio = newScale / oldScale;
     State.zoom.translateX = cx - ratio * (cx - State.zoom.translateX);
     State.zoom.translateY = cy - ratio * (cy - State.zoom.translateY);
@@ -818,8 +832,7 @@ function startSmoothZoom(factor, focalX, focalY) {
 export function zoomBy(factor) {
     if (!Elements.lightbox.classList.contains('active') || Elements.lightboxImage.style.display === 'none') return;
     updateCachedDimensions();
-    const rect = Elements.lightboxContent.getBoundingClientRect();
-    startSmoothZoom(factor, rect.left + rect.width / 2, rect.top + rect.height / 2);
+    startSmoothZoom(factor, State.dimensions.restX, State.dimensions.restY);
 }
 
 /** Toggle between 1:1 native image pixels (accounting for devicePixelRatio) and fit-to-viewer. */
@@ -836,9 +849,8 @@ export function zoomActualPixels() {
         return;
     }
     ensureFullResolution({ urgent: true });
-    const rect = Elements.lightboxContent.getBoundingClientRect();
     const factor = target / (State.zoom._smoothTarget || State.zoom.scale);
-    startSmoothZoom(factor, rect.left + rect.width / 2, rect.top + rect.height / 2);
+    startSmoothZoom(factor, State.dimensions.restX, State.dimensions.restY);
 }
 
 /** Play or pause the open video for Space. False with no video, or with one that has focus: the browser's own controls take Space there, and doing it here too would undo it. */

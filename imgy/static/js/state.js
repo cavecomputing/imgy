@@ -40,7 +40,7 @@ export const State = {
     groupSizes: {},
 
     zoom: { scale: 1, translateX: 0, translateY: 0, isDragging: false, startX: 0, startY: 0 },
-    dimensions: { imgWidth: 0, imgHeight: 0, contWidth: 0, contHeight: 0 },
+    dimensions: { imgWidth: 0, imgHeight: 0, restX: 0, restY: 0, left: 0, right: 0, top: 0, bottom: 0 },
     transformPending: false,
     lightboxScrollY: null
 };

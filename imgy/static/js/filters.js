@@ -616,30 +616,23 @@ function trackKeyboardInset() {
 }
 
 /**
- * iOS scrolls the page to bring a field that takes focus above the keyboard, and on phones the
- * search bar sits at the bottom, where the keyboard will be, so a tap on it carried the gallery up
- * by the keyboard's height and left it there. Shown a quarter of the way down the window for the
- * moment it takes focus, the field needs no scrolling; trackKeyboardInset() then lifts the bar.
- * A tap has to be turned into a focus of our own for this to work in time (as React Aria does).
+ * iOS scrolls the page to bring a field that takes focus above the keyboard. On phones the search
+ * bar sits at the bottom, where the keyboard opens, so each tap on it carried the gallery up by about
+ * the keyboard's height and the closing keyboard left it there, one tap after another. From the tap
+ * until a second after the keyboard closes, a scroll that no finger made is put back;
+ * trackKeyboardInset() lifts the bar above the keyboard instead.
  */
-function focusSearchInPlace() {
-    const input = Elements.tagSearch;
-    const raise = () => {
-        if (input.style.translate) return; // raised already, by the tap that is focusing it
-        input.style.translate = `0 ${Math.min(0, Math.round(innerHeight / 4 - input.getBoundingClientRect().top))}px`;
-        requestAnimationFrame(() => { input.style.translate = ''; });
-    };
-    let startX = 0, startY = 0;
-    input.addEventListener('touchstart', (e) => { ({ clientX: startX, clientY: startY } = e.touches[0]); }, { passive: true });
-    input.addEventListener('touchend', (e) => {
-        const { clientX, clientY } = e.changedTouches[0];
-        const moved = Math.hypot(clientX - startX, clientY - startY) > 10;
-        if (document.activeElement === input || moved || !e.cancelable) return; // a drag, or placing the caret
-        e.preventDefault();
-        raise();
-        input.focus();
+function holdScrollWhileSearching() {
+    let heldY = null;
+    let releaseTimer = 0;
+    Elements.tagSearch.addEventListener('focus', () => {
+        if (!matchMedia('(pointer: coarse)').matches) return;
+        clearTimeout(releaseTimer);
+        heldY = scrollY;
     });
-    input.addEventListener('focus', () => { if (matchMedia('(pointer: coarse)').matches) raise(); });
+    Elements.tagSearch.addEventListener('blur', () => { releaseTimer = setTimeout(() => { heldY = null; }, 1000); });
+    addEventListener('touchmove', (e) => { if (!e.target.closest('.topbar-filter')) heldY = null; }, { passive: true }); // the user scrolls the gallery
+    addEventListener('scroll', () => { if (heldY !== null && scrollY !== heldY) scrollTo(0, heldY); }, { passive: true });
 }
 
 /** Reset view toggles and tag/name filters back to the whole library. */
@@ -663,7 +656,7 @@ export function initFilters() {
     updateFilterPlaceholder();
     window.matchMedia('(max-width: 768px)').addEventListener('change', updateFilterPlaceholder);
     trackKeyboardInset();
-    focusSearchInPlace();
+    holdScrollWhileSearching();
 
     // All shows the whole library; Favorites and Untagged toggle their views
     Elements.allViewBtn.addEventListener('click', clearAllFilters);

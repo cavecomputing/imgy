@@ -1,6 +1,7 @@
 """600x600 JPEG thumbnails and 2400x2400 WebP display previews, cached lazily on disk."""
 import contextlib
 import logging
+import math
 import os
 import subprocess
 import tempfile
@@ -47,23 +48,36 @@ def _source(rel_path):
     return normalize_active_filename(rel_path, require_exists=True)
 
 
+def _stat_sig(path):
+    st = path.stat()
+    return st.st_mtime_ns, st.st_size, st.st_ino
+
+
+def _cache_is_fresh(cache_path, source_mtime):
+    try:
+        return cache_path.stat().st_mtime >= source_mtime
+    except OSError:
+        return False
+
+
 def get_or_create_thumbnail(rel_path):
     """Return the thumbnail's path relative to THUMBNAIL_FOLDER, or None if it can't be made."""
     try:
         rel_path, source_path = _source(rel_path)
         thumb_path = safe_path(THUMBNAIL_FOLDER, thumb_rel_path_for(rel_path))
         t_rel = relative_to_base(THUMBNAIL_FOLDER, thumb_path)
-    except (ValueError, FileNotFoundError):
+        source_st = source_path.stat()
+    except (ValueError, OSError):
         return None
-    if thumb_path.exists() and thumb_path.stat().st_mtime >= source_path.stat().st_mtime:
+    if _cache_is_fresh(thumb_path, source_st.st_mtime):
         return t_rel
 
+    source_sig = (source_st.st_mtime_ns, source_st.st_size, source_st.st_ino)
     tmp_path = None
     try:
         thumb_path.parent.mkdir(parents=True, exist_ok=True)
-        # Unique per request so concurrent requests don't clobber each other, and short so long
-        # filenames still fit. The .jpg suffix tells ffmpeg what to write.
-        fd, tmp_name = tempfile.mkstemp(dir=thumb_path.parent, prefix='tmp', suffix='.jpg')
+        # Hidden prefix so maintenance walks skip in-flight temps; .jpg tells ffmpeg what to write.
+        fd, tmp_name = tempfile.mkstemp(dir=thumb_path.parent, prefix='.tmp-', suffix='.jpg')
         os.fchmod(fd, 0o644)
         os.close(fd)
         tmp_path = Path(tmp_name)
@@ -71,6 +85,9 @@ def get_or_create_thumbnail(rel_path):
             _video_frame(source_path, tmp_path)
         else:
             image_thumbnail(source_path, tmp_path)
+        if _stat_sig(source_path) != source_sig:
+            tmp_path.unlink(missing_ok=True)
+            return None
         os.replace(tmp_path, thumb_path)
         return t_rel
     except Exception as e:
@@ -96,6 +113,8 @@ def image_thumbnail(source_path, dest, size=THUMBNAIL_SIZE):
             icc = None  # it describes the CMYK inks, not the RGB picture this now is
         img.thumbnail(size, Image.Resampling.LANCZOS)
         if img.mode not in ('RGB', 'L'):
+            if img.mode == 'LA':
+                icc = None  # grayscale profile doesn't apply once converted to RGB
             img = img.convert('RGB')
         save_kwargs = {'quality': 82, 'optimize': True}
         if icc:
@@ -121,12 +140,17 @@ def image_preview(source_path, dest, size=PREVIEW_SIZE):
         img = ImageOps.exif_transpose(img)
         if img.mode.startswith('I'):
             img = img.convert('I').point(lambda v: v / 256).convert('L').convert('RGB')
+            icc = None
         elif img.mode == 'CMYK':
             img = img.convert('RGB')
             icc = None  # as in image_thumbnail()
         elif img.mode in ('RGBA', 'LA') or (img.mode == 'P' and 'transparency' in img.info):
+            if img.mode == 'LA':
+                icc = None
             img = img.convert('RGBA')
         elif img.mode != 'RGB':
+            if img.mode == 'L':
+                icc = None
             img = img.convert('RGB')
         img.thumbnail(size, Image.Resampling.LANCZOS)
         save_kwargs = {'quality': 88, 'method': 2}
@@ -140,7 +164,8 @@ def get_or_create_preview(rel_path):
     """Return ('preview', path relative to THUMBNAIL_FOLDER) or ('original', active rel_path), or None."""
     try:
         rel_path, source_path = normalize_active_filename(rel_path, require_exists=True)
-    except (ValueError, FileNotFoundError):
+        source_st = source_path.stat()
+    except (ValueError, OSError):
         return None
     if is_video(rel_path):
         return ('original', rel_path)
@@ -149,17 +174,21 @@ def get_or_create_preview(rel_path):
         p_rel = relative_to_base(THUMBNAIL_FOLDER, preview_path)
     except ValueError:
         return ('original', rel_path)
-    if preview_path.exists() and preview_path.stat().st_mtime >= source_path.stat().st_mtime:
+    if _cache_is_fresh(preview_path, source_st.st_mtime):
         return ('preview', p_rel)
 
+    source_sig = (source_st.st_mtime_ns, source_st.st_size, source_st.st_ino)
     tmp_path = None
     try:
         preview_path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(dir=preview_path.parent, prefix='tmp', suffix='.webp')
+        fd, tmp_name = tempfile.mkstemp(dir=preview_path.parent, prefix='.tmp-', suffix='.webp')
         os.fchmod(fd, 0o644)
         os.close(fd)
         tmp_path = Path(tmp_name)
         if not image_preview(source_path, tmp_path):
+            tmp_path.unlink(missing_ok=True)
+            return ('original', rel_path)
+        if _stat_sig(source_path) != source_sig:
             tmp_path.unlink(missing_ok=True)
             return ('original', rel_path)
         os.replace(tmp_path, preview_path)
@@ -181,7 +210,11 @@ def _video_frame(source_path, dest):
              '-of', 'default=noprint_wrappers=1:nokey=1', str(source_path)],
             capture_output=True, text=True, timeout=10,
         )
-        seek = str(float(probe.stdout.strip()) * 0.02)
+        duration = float(probe.stdout.strip())
+        if math.isfinite(duration) and duration > 0:
+            seek = str(duration * 0.02)
+        else:
+            seek = '0'
     except Exception:
         pass
     scale = f'scale={THUMBNAIL_SIZE[0]}:{THUMBNAIL_SIZE[1]}:force_original_aspect_ratio=decrease'
@@ -202,14 +235,15 @@ def _unlink_cached(cache_rel_path):
         cache_path = safe_path(THUMBNAIL_FOLDER, cache_rel_path)
     except ValueError:
         return
-    if not cache_path.exists():
-        return
     root = resolved_base(THUMBNAIL_FOLDER)
     try:
-        cache_path.unlink()
+        cache_path.unlink(missing_ok=True)
         parent = cache_path.parent
-        while parent != root and not any(parent.iterdir()):
-            parent.rmdir()
+        while parent != root:
+            try:
+                parent.rmdir()
+            except OSError:
+                break
             parent = parent.parent
     except Exception as e:
         logger.error(f'Failed to delete cached media {cache_rel_path}: {e}')

@@ -14,15 +14,18 @@ from .db import init_db
 def create_app():
     logging.basicConfig(level=logging.INFO)
     # Browsers refuse module scripts not served as JavaScript, and some Windows registries
-    # map .js to text/plain.
+    # map .js to text/plain; minimal containers can also lack newer media types.
     mimetypes.add_type('text/javascript', '.js')
+    mimetypes.add_type('image/webp', '.webp')
+    mimetypes.add_type('video/x-matroska', '.mkv')
+    mimetypes.add_type('video/mp4', '.m4v')
     # Firefox installs a downloaded extension only when it is served as this type.
     mimetypes.add_type('application/x-xpinstall', '.xpi')
     app = Flask(__name__)
     # With ALLOWED_HOSTS set, answer 400 to other Host headers, so a web page can't point its own
     # hostname at this machine (DNS rebinding) and read the library and the API key as same-origin.
     if '*' not in ALLOWED_HOSTS:
-        app.config['TRUSTED_HOSTS'] = ['localhost', '127.0.0.1', *ALLOWED_HOSTS]
+        app.config['TRUSTED_HOSTS'] = ['localhost', '127.0.0.1', '[::1]', *ALLOWED_HOSTS]
 
     for folder in (UPLOAD_FOLDER, TRASH_FOLDER, THUMBNAIL_FOLDER):
         folder.mkdir(parents=True, exist_ok=True)
@@ -61,8 +64,9 @@ def create_app():
         origin = request.headers.get('Origin')
         if origin and origin.startswith('moz-extension://'):
             return
-        if site in ('cross-site', 'same-site') \
-                or (site is None and origin is not None and urlsplit(origin).netloc != request.host):
+        if (site is not None and site not in ('same-origin', 'none')) \
+                or (site != 'same-origin' and origin is not None
+                    and urlsplit(origin).netloc.lower() != request.host.lower()):
             abort(403, 'Cross-site request blocked')
 
     # After the cross-site guard, so another site can't post a sign-in either.

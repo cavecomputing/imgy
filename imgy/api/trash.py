@@ -8,7 +8,8 @@ from ..config import THUMBNAIL_FOLDER, TRASH_FOLDER
 from ..db import get_db
 from ..media import normalize_active_filename
 from ..thumbnails import VIDEO_THUMBNAILS, delete_thumbnail
-from ..trash import delete_trash_records, find_trash_record, parse_trash_name, restore_records
+from ..trash import (delete_trash_records, find_trash_record, key_prefix, move_exclusive,
+                     parse_trash_name, restore_records)
 from .common import trash_file
 
 bp = Blueprint('trash', __name__)
@@ -39,17 +40,28 @@ def restore(filename):
     """Move a file back to its original path, along with its tags, favorite, and metadata."""
     filename, trash_path = trash_file(filename)
     with get_db() as conn:
-        prefix, original = find_trash_record(conn, filename)
+        key, original = find_trash_record(conn, filename)
+    try:
+        original, dest = normalize_active_filename(original)
+    except ValueError:
+        abort(400, 'Invalid path')
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        move_exclusive(trash_path, dest)
+    except FileExistsError:
+        abort(409, f'A file named "{Path(original).name}" already exists')
+    except FileNotFoundError:
+        abort(404, 'Trash file not found')
+    try:
+        with get_db() as conn:
+            restore_records(conn, key, original)
+            conn.commit()
+    except BaseException:
         try:
-            original, dest = normalize_active_filename(original)
-        except ValueError:
-            abort(400, 'Invalid path')
-        if dest.exists():
-            abort(409, f'A file named "{Path(original).name}" already exists')
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        trash_path.rename(dest)
-        restore_records(conn, prefix, original)
-        conn.commit()
+            move_exclusive(dest, trash_path)
+        except OSError:
+            pass
+        raise
     delete_thumbnail(original)
     delete_thumbnail(f'.trash/{filename}')
     invalidate_images_cache()
@@ -58,24 +70,32 @@ def restore(filename):
 
 @bp.delete('/trash/empty')
 def empty_trash():
-    for folder in (TRASH_FOLDER, THUMBNAIL_FOLDER / '.trash', THUMBNAIL_FOLDER / VIDEO_THUMBNAILS / '.trash'):
+    removed = []
+    for f in _visible_files(TRASH_FOLDER):
+        try:
+            f.unlink()
+            removed.append(f.name)
+        except FileNotFoundError:
+            pass
+    for folder in (THUMBNAIL_FOLDER / '.trash', THUMBNAIL_FOLDER / VIDEO_THUMBNAILS / '.trash'):
         for f in _visible_files(folder):
             f.unlink(missing_ok=True)
-    with get_db() as conn:
-        delete_trash_records(conn)
-        conn.commit()
-    invalidate_images_cache()
+    if removed:
+        with get_db() as conn:
+            for name in removed:
+                delete_trash_records(conn, key_prefix(name))
+            conn.commit()
+        invalidate_images_cache()
     return {'success': True}
 
 
 @bp.delete('/trash/<filename>')
 def delete_permanently(filename):
     filename, trash_path = trash_file(filename, must_exist=False)
+    trash_path.unlink(missing_ok=True)
+    delete_thumbnail(f'.trash/{filename}')
     with get_db() as conn:
-        prefix, _original = find_trash_record(conn, filename)
-        trash_path.unlink(missing_ok=True)
-        delete_thumbnail(f'.trash/{filename}')
-        delete_trash_records(conn, prefix)
+        delete_trash_records(conn, key_prefix(filename))
         conn.commit()
     invalidate_images_cache()
     return {'success': True}

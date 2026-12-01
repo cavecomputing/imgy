@@ -8,10 +8,17 @@ from flask import abort, request
 from ..media import InvalidPath, normalize_active_filename, normalize_active_filenames, normalize_trash_filename
 
 
+MAX_JSON_BYTES = 10 * 1024 * 1024
+
+
 def json_body():
     """The request's JSON object, or {} when there is no body. Anything else is a 400."""
+    if request.content_length and request.content_length > MAX_JSON_BYTES:
+        abort(413, 'Request body too large')
     if not request.get_data(cache=True):
         return {}
+    if len(request.get_data(cache=True)) > MAX_JSON_BYTES:
+        abort(413, 'Request body too large')
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         abort(400, 'Expected a JSON object')

@@ -1,4 +1,5 @@
 """Listing, renaming, reordering, trashing, uploading, replacing, and exporting media files."""
+import errno
 import json
 import logging
 import math
@@ -20,7 +21,7 @@ from ..config import MAX_BULK_FILES, UPLOAD_FOLDER
 from ..db import TRASH_PREFIX, clear_filename, get_db, rename_filename
 from ..media import ALLOWED_EXTENSIONS, IMAGE_FORMATS, allowed_file, is_video, normalize_active_filename, read_dimensions
 from ..thumbnails import delete_thumbnail
-from ..trash import move_to_trash
+from ..trash import move_exclusive, move_file_to_trash, record_trashed
 from ..views import versioned
 from .common import active_file, active_files, json_body
 from .tags import request_tags
@@ -47,12 +48,21 @@ def list_images():
 @bp.delete('/images/<path:filename>')
 def trash_image(filename):
     filename, _path = active_file(filename)
-    with get_db() as conn:
+    try:
+        filename, source_path, trash_name, trash_path = move_file_to_trash(filename)
+    except FileNotFoundError:  # trashed by another request in the meantime
+        abort(404, 'File not found')
+    try:
+        with get_db() as conn:
+            record_trashed(conn, filename, trash_name)
+            conn.commit()
+    except BaseException:
         try:
-            move_to_trash(conn, filename)
-        except FileNotFoundError:  # trashed by another request in the meantime
-            abort(404, 'File not found')
-        conn.commit()
+            move_exclusive(trash_path, source_path)
+        except OSError:
+            pass
+        raise
+    delete_thumbnail(filename)
     invalidate_images_cache()
     return {'success': True}
 
@@ -64,23 +74,41 @@ def bulk_trash():
         abort(400, 'Filenames must be a list')
     if len(filenames) > MAX_BULK_FILES:
         abort(400, f'Too many files (max {MAX_BULK_FILES})')
-    count = 0
+    moved = []
     errors = []
-    with get_db() as conn:
-        for filename in filenames:
-            try:
-                move_to_trash(conn, filename)
-                count += 1
-            except ValueError:
-                errors.append({'filename': filename, 'error': 'Invalid path'})
-            except FileNotFoundError:
-                errors.append({'filename': filename, 'error': 'File not found'})
-            except Exception as e:
-                logger.error(f'Failed to trash {filename}: {e}')
-                errors.append({'filename': filename, 'error': 'Internal error'})
-        conn.commit()
-    invalidate_images_cache()
-    return {'success': not errors, 'count': count, 'errors': errors}, (207 if errors else 200)
+    seen = set()
+    # Move files on disk first so the SQLite write lock is never held across hundreds of FS ops.
+    for filename in filenames:
+        if isinstance(filename, str):
+            if filename in seen:
+                continue
+            seen.add(filename)
+        try:
+            moved.append(move_file_to_trash(filename))
+        except ValueError:
+            errors.append({'filename': filename, 'error': 'Invalid path'})
+        except FileNotFoundError:
+            errors.append({'filename': filename, 'error': 'File not found'})
+        except Exception as e:
+            logger.error(f'Failed to trash {filename}: {e}')
+            errors.append({'filename': filename, 'error': 'Internal error'})
+    if moved:
+        try:
+            with get_db() as conn:
+                for name, _src, trash_name, _dst in moved:
+                    record_trashed(conn, name, trash_name)
+                conn.commit()
+        except BaseException:
+            for _name, src, _trash_name, dst in moved:
+                try:
+                    move_exclusive(dst, src)
+                except OSError:
+                    pass
+            raise
+        for name, _src, _trash_name, _dst in moved:
+            delete_thumbnail(name)
+        invalidate_images_cache()
+    return {'success': not errors, 'count': len(moved), 'errors': errors}, (207 if errors else 200)
 
 
 @bp.post('/images/rename')
@@ -91,9 +119,10 @@ def rename_image():
     if not isinstance(old_filename, str) or not isinstance(new_name, str) or not old_filename or not new_name:
         abort(400, 'old_filename and new_name required')
     stem = Path(new_name).name
-    if Path(stem).suffix.lower() in ALLOWED_EXTENSIONS:  # "photo.jpg" -> "photo", but keep "v1.2"
-        stem = stem.removesuffix(Path(stem).suffix)
-    if not stem.strip():
+    suffix = Path(stem).suffix
+    if suffix.lower() in ALLOWED_EXTENSIONS:  # "photo.jpg" -> "photo", but keep "v1.2"
+        stem = stem.removesuffix(suffix)
+    if not stem.strip() or stem.startswith('.'):
         abort(400, 'Invalid filename')
     old_filename, old_path = active_file(old_filename)
     new_filename = str(Path(old_filename).parent / f'{stem}{old_path.suffix}')
@@ -103,14 +132,28 @@ def rename_image():
         new_filename, new_path = normalize_active_filename(new_filename)
     except ValueError:
         abort(400, 'Invalid destination path')
-    if new_path.exists():
+    try:
+        move_exclusive(old_path, new_path)
+    except FileExistsError:
         abort(409, 'A file with that name already exists')
+    except FileNotFoundError:
+        abort(404, 'File not found')
+    except OSError as e:
+        if e.errno == errno.ENAMETOOLONG:
+            abort(400, 'Filename is too long')
+        raise
 
-    old_path.rename(new_path)
-    with get_db() as conn:
-        clear_filename(conn, new_filename)
-        rename_filename(conn, old_filename, new_filename, include_groups=True)
-        conn.commit()
+    try:
+        with get_db() as conn:
+            clear_filename(conn, new_filename)
+            rename_filename(conn, old_filename, new_filename, include_groups=True)
+            conn.commit()
+    except BaseException:
+        try:
+            move_exclusive(new_path, old_path)
+        except OSError:
+            pass
+        raise
     delete_thumbnail(old_filename)
     # A file deleted outside Imgy leaves its thumbnail, which would pass for this one's: the
     # rename keeps the file's mtime, and a thumbnail newer than its source counts as fresh
@@ -148,11 +191,17 @@ def replace_image():
         width, height = read_dimensions(tmp_path, new_filename)
         if width is None:
             abort(400, 'Could not read the new file')
-        os.replace(tmp_path, new_path)
+        if new_path != old_path:
+            try:
+                move_exclusive(tmp_path, new_path)
+            except FileExistsError:
+                abort(409, 'A file with that name already exists')
+        else:
+            os.replace(tmp_path, new_path)
     finally:
         tmp_path.unlink(missing_ok=True)
     if new_path != old_path:
-        old_path.unlink()
+        old_path.unlink(missing_ok=True)
 
     with get_db() as conn:
         if new_filename != filename:
@@ -200,15 +249,19 @@ def upload():
 
     uploaded = []
     skipped = []
-    for file in files:
-        original_filename = file.filename or ''
-        if not file:
-            skipped.append({'filename': original_filename, 'reason': 'Empty upload'})
-            continue
-        if not allowed_file(original_filename):
-            skipped.append({'filename': original_filename, 'reason': 'Unsupported file type'})
-            continue
-        uploaded.append(add_to_library(original_filename, file.save, tags))
+    try:
+        for file in files:
+            original_filename = file.filename or ''
+            if not file:
+                skipped.append({'filename': original_filename, 'reason': 'Empty upload'})
+                continue
+            if not allowed_file(original_filename):
+                skipped.append({'filename': original_filename, 'reason': 'Unsupported file type'})
+                continue
+            uploaded.append(add_to_library(original_filename, file.save, tags))
+    finally:
+        if uploaded:
+            invalidate_images_cache()
 
     if not uploaded:
         return {
@@ -219,7 +272,6 @@ def upload():
             'skipped': skipped,
         }, 400
 
-    invalidate_images_cache()
     return {'success': True, 'count': len(uploaded), 'uploaded': uploaded, 'skipped': skipped}
 
 
@@ -227,8 +279,8 @@ def add_to_library(original_filename, save, tags):
     """Add a new file named after original_filename (made safe and unique) with these tags.
 
     save(path) writes the bytes. Used by uploads and by URL downloads (api/downloads.py)."""
-    # secure_filename drops non-ASCII characters, which can leave nothing of the name.
-    stem = secure_filename(Path(original_filename).stem) or f'upload_{uuid.uuid4().hex[:8]}'
+    # secure_filename drops non-ASCII characters (leaving empty) and doesn't bound length.
+    stem = secure_filename(Path(original_filename).stem)[:100] or f'upload_{uuid.uuid4().hex[:8]}'
     # Write to a hidden temp file first so listings never see a 0-byte or half-written upload.
     fd, tmp_name = tempfile.mkstemp(dir=UPLOAD_FOLDER, prefix='.upload-')
     os.fchmod(fd, 0o644)
@@ -253,6 +305,7 @@ def add_to_library(original_filename, save, tags):
         raise
     finally:
         tmp_path.unlink(missing_ok=True)
+    delete_thumbnail(filepath.name)
     created_at = time.time()
     # Write this file's rows now, so a later file that fails to save doesn't lose its tags.
     # A listing that ran during the upload may already have added a metadata row for it.
@@ -379,7 +432,12 @@ def download_zip():
         with zipfile.ZipFile(out, 'w', zipfile.ZIP_STORED) as zf:
             for filename in filenames:
                 path = UPLOAD_FOLDER / filename
-                with open(path, 'rb') as source, zf.open(zipfile.ZipInfo.from_file(path, filename), 'w') as entry:
+                try:
+                    info = zipfile.ZipInfo.from_file(path, filename, strict_timestamps=False)
+                    source = open(path, 'rb')
+                except FileNotFoundError:
+                    continue
+                with source, zf.open(info, 'w') as entry:
                     while chunk := source.read(1 << 20):
                         entry.write(chunk)
                         yield out.take()

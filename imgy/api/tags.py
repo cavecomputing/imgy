@@ -1,4 +1,6 @@
 """Tags on files, and the global tag list."""
+import sqlite3
+
 from flask import Blueprint, abort, jsonify, request
 
 from ..catalog import invalidate_images_cache
@@ -46,10 +48,14 @@ def create_tag():
     """Create a tag that is not attached to any image yet."""
     tag, = request_tags([json_body().get('tag')])
     with get_db() as conn:
+        conn.execute('BEGIN IMMEDIATE')
         if conn.execute(f'SELECT 1 FROM tags WHERE tag = ? AND {NOT_TRASHED} LIMIT 1', (tag,)).fetchone():
             abort(409, 'Tag already exists')
-        conn.execute('INSERT INTO tags (filename, tag) VALUES (?, ?)', (STANDALONE_TAG_FILENAME, tag))
-        conn.commit()
+        try:
+            conn.execute('INSERT INTO tags (filename, tag) VALUES (?, ?)', (STANDALONE_TAG_FILENAME, tag))
+            conn.commit()
+        except sqlite3.IntegrityError:
+            abort(409, 'Tag already exists')
     invalidate_images_cache()
     return {'success': True, 'tag': tag}
 

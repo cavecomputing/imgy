@@ -73,10 +73,17 @@ def versioned(response):
 
 
 @bp.after_app_request
-def _versioned_static(response):
-    """The page names its CSS and JS with ?v= (_asset_urls()), so those are kept for good too."""
+def _response_headers(response):
+    """Cache versioned static assets for good, keep media safe from MIME sniffing, and mark
+    authenticated responses private so reverse proxies never cache them across users."""
     if request.endpoint == 'static' and response.status_code in (200, 304):
-        return versioned(response)
+        versioned(response)
+    if request.endpoint in ('views.serve_image', 'views.serve_thumbnail', 'views.serve_preview'):
+        response.headers.setdefault('X-Content-Type-Options', 'nosniff')
+    if PASSWORD and request.endpoint not in ('auth.login', 'static', 'views.manifest', 'views.service_worker'):
+        if not response.cache_control.immutable:
+            response.cache_control.private = True
+        response.vary.add('X-Imgy-Password')
     return response
 
 

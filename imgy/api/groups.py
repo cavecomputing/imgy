@@ -20,6 +20,7 @@ def create_group():
     if len(filenames) < 2:
         abort(400, 'At least 2 files required')
     with get_db() as conn:
+        conn.execute('BEGIN IMMEDIATE')
         placeholders = ','.join('?' * len(filenames))
         existing = [row['group_id'] for row in conn.execute(
             f'SELECT DISTINCT group_id FROM image_groups WHERE filename IN ({placeholders})', filenames)]
@@ -29,7 +30,6 @@ def create_group():
                 'SELECT filename FROM image_groups WHERE group_id = ?', (group_id,)))
         if len(members) > MAX_GROUP_SIZE:
             abort(400, TOO_MANY)
-        conn.executemany('DELETE FROM image_groups WHERE group_id = ?', [(g,) for g in existing])
         conn.executemany('DELETE FROM image_groups WHERE filename = ?', [(f,) for f in members])
         group_id = str(uuid.uuid4())[:8]
         conn.executemany('INSERT INTO image_groups (group_id, filename) VALUES (?, ?)',

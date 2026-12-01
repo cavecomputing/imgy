@@ -54,7 +54,7 @@ def safe_path(base: Path, user_path: str) -> Path:
 
 def relative_to_base(base: Path, path: Path) -> str:
     """Normalized relative path of a path that safe_path() already resolved."""
-    return str(path.relative_to(resolved_base(base)))
+    return path.relative_to(resolved_base(base)).as_posix()
 
 
 def normalize_active_filename(filename, require_exists=False):
@@ -93,13 +93,13 @@ def normalize_trash_filename(filename, require_exists=False):
 
 
 def _is_media_path(rel_path):
-    """A supported file outside hidden folders, not named like a trash key ('trash:...')."""
+    """A supported file outside hidden folders, not a dotfile, and not named like a trash key."""
     return (allowed_file(rel_path) and not rel_path.startswith(TRASH_PREFIX)
-            and not any(part.startswith('.') for part in Path(rel_path).parts[:-1]))
+            and not any(part.startswith('.') for part in Path(rel_path).parts))
 
 
 def walk_active_files():
-    """Yield (path, relative path, stat result) for every media file, skipping hidden directories and symlinks.
+    """Yield (path, relative path, stat result) for every media file, skipping hidden entries and symlinks.
 
     Uses os.scandir() directly so directory entry types avoid extra syscalls on non-media files
     and symlinks, and plain strings stand in for Path objects on each listing rebuild.
@@ -111,16 +111,19 @@ def walk_active_files():
             with os.scandir(root) as entries:
                 for entry in entries:
                     name = entry.name
+                    if name.startswith('.'):
+                        continue
                     try:
                         if entry.is_dir(follow_symlinks=False):
-                            if not name.startswith('.'):
-                                stack.append((entry.path, os.path.join(folder, name) if folder else name))
+                            if not folder and name.startswith(TRASH_PREFIX):
+                                continue
+                            stack.append((entry.path, f'{folder}/{name}' if folder else name))
                             continue
                         if not entry.is_file(follow_symlinks=False):
                             continue
                     except OSError:
                         continue
-                    rel_path = os.path.join(folder, name) if folder else name
+                    rel_path = f'{folder}/{name}' if folder else name
                     if not allowed_file(name) or rel_path.startswith(TRASH_PREFIX):
                         continue
                     try:
@@ -148,7 +151,8 @@ def video_dimensions(path):
         if abs(int(round(float(rotation)))) % 180 == 90:
             w, h = h, w
         return w, h
-    except Exception:
+    except Exception as e:
+        logger.warning(f'Failed to read video dimensions for {path}: {e}')
         return None, None
 
 

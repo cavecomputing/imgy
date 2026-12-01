@@ -99,7 +99,8 @@ def images_packed():
         if packed[0] is not listing:
             raw = listing.encode()
             packed = (listing, gzip.compress(raw, 6), hashlib.md5(raw, usedforsecurity=False).hexdigest())
-            _packed = packed
+            if _cache[0] is listing:
+                _packed = packed
         return packed
 
 
@@ -117,8 +118,9 @@ def _build_listing():
     # Read -> walk -> write, so no connection is held during the slow filesystem walk.
     with get_db() as conn:
         tags = _load_tags(conn)
-        favorites = {row['filename'] for row in conn.execute('SELECT filename FROM favorites')}
-        metadata = {row['filename']: row for row in conn.execute('SELECT filename, created_at, width, height, position FROM image_metadata')}
+        favorites = {row['filename'] for row in conn.execute(f'SELECT filename FROM favorites WHERE {NOT_TRASHED}')}
+        metadata = {row['filename']: row for row in conn.execute(
+            f'SELECT filename, created_at, width, height, position FROM image_metadata WHERE {NOT_TRASHED}')}
         groups, filename_to_group = _load_groups(conn)
 
     images = []

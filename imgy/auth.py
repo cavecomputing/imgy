@@ -7,7 +7,7 @@ import hmac
 import secrets
 import time
 from datetime import timedelta
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 from flask import Blueprint, jsonify, redirect, render_template, request, session, url_for
 from flask.sessions import SecureCookieSessionInterface
@@ -73,7 +73,7 @@ def check_password(password):
     with get_db() as conn:
         conn.execute('BEGIN IMMEDIATE')  # one check at a time across workers
         row = conn.execute("SELECT value FROM settings WHERE key = 'next_sign_in'").fetchone()
-        if row and time.time() < float(row['value']):
+        if row and 0 < float(row['value']) - time.time() <= WRONG_PASSWORD_WAIT:
             return None
         # Comparing digests keeps the time taken from telling anything about the password, its length included.
         right = hmac.compare_digest(hashlib.sha256(password.encode()).digest(), hashlib.sha256(PASSWORD.encode()).digest())
@@ -99,7 +99,10 @@ def require_login():
         return jsonify({'error': message}), 429 if right is None else 401
     if request.path.startswith('/api/'):
         return jsonify({'error': 'Sign in first'}), 401
-    return redirect(url_for('auth.login', next=request.full_path.rstrip('?')))
+    target = quote(request.path, safe='/')
+    if request.query_string:
+        target = f'{target}?{request.query_string.decode("latin-1")}'
+    return redirect(url_for('auth.login', next=target))
 
 
 def local_target(target):

@@ -324,7 +324,7 @@ svg.i-fill { fill: currentColor; stroke: none; }
     z-index: 100;
     height: var(--topbar-h);
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 520px) minmax(0, 1fr); /* the search sits in the middle */
+    grid-template-columns: minmax(max-content, 1fr) minmax(0, 520px) minmax(max-content, 1fr); /* the search sits in the middle, and the sides never shrink under it */
     align-items: center;
     gap: 16px;
     padding: 0 var(--page-x);
@@ -1610,9 +1610,12 @@ html { -webkit-tap-highlight-color: transparent; }
 .image-card.arriving .card-media img { opacity: 0; } /* a thumbnail fades in as it arrives, instead of popping onto its grey box (grid.js) */
 
 /* ---------- smaller screens ---------- */
-@media (max-width: 1180px) {
-    /* not enough room to centre the search: it takes what the sides leave */
+@media (max-width: 1360px) {
+    /* not enough room to centre the search: it sits halfway between the views and the buttons.
+       The last tab's text ends 2.5px further inside its box than the first icon starts in its own,
+       so the start box gives those 2.5px back and the search's two gaps look the same. */
     .topbar { display: flex; }
+    .topbar-start { flex: none; margin-right: -2.5px; }
     .topbar-filter { flex: 1 1 auto; max-width: 520px; margin: 0 auto; }
 }
 @media (max-width: 1000px) {
